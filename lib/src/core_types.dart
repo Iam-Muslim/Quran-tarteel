@@ -24,6 +24,11 @@ class QuranTarteelException implements Exception {
 
   @override
   int get hashCode => Object.hash(code, cause);
+
+  @override
+  String toString() => cause == null
+      ? 'QuranTarteelException(${code.name})'
+      : 'QuranTarteelException(${code.name}: $cause)';
 }
 
 /// Compact 32-bit packing for `(surah, ayah, word0)` and `(surah, ayah)` keys.
@@ -122,29 +127,4 @@ class TranscriptionResult {
     this.streamEpoch = 0,
     this.audioElapsedSeconds,
   });
-}
-
-/// Pure-Dart token vocabulary matching `TajweedTokens` from `quranlab_tajweedformer`.
-class PhonemeVocabulary {
-  final List<String> names;
-  final int blank;
-  final int? wordBar;
-
-  const PhonemeVocabulary({
-    required this.names,
-    required this.blank,
-    this.wordBar,
-  });
-
-  int get count => names.length;
-
-  String name(int id) {
-    RangeError.checkValidIndex(id, names, 'id');
-    return names[id];
-  }
-
-  int? id(String name) {
-    final i = names.indexOf(name);
-    return i < 0 ? null : i;
-  }
 }

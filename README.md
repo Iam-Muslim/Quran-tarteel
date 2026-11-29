@@ -16,7 +16,7 @@
 
 ## What It Does
 
-- **Recitation Tracking (`QuranScorer`):** Aligns streaming ASR phoneme emissions against `expected_tj3.zfx` in a background worker (`Isolate` on IO, async stream on Web), supporting within-surah word/ayah targeting (`setTarget`, `setTargetSurah`, `setTargetAyah`, `setTargetWord`, `jumpToWord`), pronunciation variants, and word skipping up to `maxSkipWords`.
+- **Recitation Tracking (`QuranScorer`):** Aligns streaming ASR phoneme emissions against `words_phonemes.json` in a background worker (`Isolate` on IO, async stream on Web), supporting within-surah word/ayah targeting (`setTarget`, `setTargetSurah`, `setTargetAyah`, `setTargetWord`, `jumpToWord`), pronunciation variants, and word skipping up to `maxSkipWords`.
 - **Deterministic Tajweed Grading (`TajweedEngine`):** Evaluates Madd (`1..7`), Qalqalah (`8`), Shaddah (`9`), Ghunnah (`10`), letter substitutions/deletions, and harakat (`checkTashkeel`) using active SDK heads (`log_probs`, `attr_qalqalah`, `conf`), bidirectional CTC blank attribution (`SpanDurationCalculator`), and streaming commit protection (`HeldFrontierShield`).
 - **Auto-Reanchor (`AutoReanchorFinder`):** When enabled (`TrackerConfig.enableAutoReanchor`), recovers lost position by scanning strictly forward in the active Surah once unconsumed ASR buffer hits `reanchorStallThreshold`, with Mutashabihat ambiguity rejection.
 - **Voice Search (`VoiceSearchController`):** Searches all 6,236 ayahs in a background isolate using 64-bit Myers bit-parallel fuzzy matching with optional prefix stripping (`A'udhu` / `Basmala`), adaptive error ratio, and uniqueness scoring.
@@ -28,7 +28,7 @@
 
 ```text
 package:quran_tarteel/
-├── quran_tarteel.dart   # Re-exports quranlab_tajweedformer + scoring.dart + AudioProcessor + Pcm16StreamNormalizer + TajweedTakeDecoder + TajweedSessionBinder
+├── quran_tarteel.dart   # Re-exports quranlab_tajweedformer + scoring.dart + AudioProcessor + Pcm16StreamNormalizer + TajweedTakeDecoder + TajweedSdkRunner + TajweedSessionBinder
 └── scoring.dart         # Pure-Dart QuranRepository, QuranScorer, VoiceSearchController, config, and Tajweed types (no Flutter/record deps)
 ```
 
@@ -36,27 +36,60 @@ package:quran_tarteel/
 
 ## Quick Start
 
-### 1. API Key Activation (`quranlab_tajweedformer`)
-Get an API key (`qlk_v1_...`) from [sdk.quranlab.ai](https://sdk.quranlab.ai). Initialize `TajweedClient` once per process and fetch `TajweedModel`:
+### 1. Easiest App Integration (`TajweedSdkRunner` + `QuranScorer`)
+Get an API key (`qlk_v1_...`) from [sdk.quranlab.ai](https://sdk.quranlab.ai) (apps key for Android/iOS, desktop key for Windows/Linux, web key for Web origins):
 
-```dart
-import 'package:quran_tarteel/quran_tarteel.dart';
-
-// Direct key or injected via --dart-define=QURANLAB_KEY=qlk_v1_...
-const apiKey = String.fromEnvironment('QURANLAB_KEY', defaultValue: 'qlk_v1_YOUR_KEY');
-final client = await TajweedClient.create(apiKey);
-final model = await client.model();
-```
-
-### 2. Full Microphone Recitation Tracking (`model.listen()` + `TajweedSessionBinder`)
 ```dart
 import 'package:flutter/services.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
-final zfxData = await rootBundle.load('assets/model/expected_tj3.zfx');
-final zfxBytes = zfxData.buffer.asUint8List(zfxData.offsetInBytes, zfxData.lengthInBytes);
+final runner = TajweedSdkRunner(
+  apiKey: const String.fromEnvironment('QURANLAB_KEY'),
+  clientOptions: const TajweedClientOptions(
+    // Required on unpackaged Windows/Linux apps without package identity:
+    appId: 'com.example.app',
+  ),
+);
+await runner.initialize();
 
-final repo = QuranRepository()..loadModelBytes(zfxBytes, model: model);
+final wordsPhonemesJson = await rootBundle.loadString('assets/model/words_phonemes.json');
+final repo = QuranRepository.fromJsonString(wordsPhonemesJson);
+
+final scorer = QuranScorer(
+  repository: repo,
+  isTajweed: true,
+  config: TrackerConfig(
+    tajweed: TajweedConfig(qalqalahTau: runner.validatedQalqalahTau),
+  ),
+);
+await scorer.initialize();
+scorer.setTargetAyah(1, 1);
+
+final sub = runner.connectScorer(scorer);
+scorer.onWordEvaluated.listen((WordMatchedEvent event) {
+  // event.surah, event.ayah, event.wordInAyah, event.verdict, event.tajweedErrors
+});
+
+// Stream mic audio via AudioProcessor (Android, iOS, Windows, macOS, Linux, Web):
+final audio = AudioProcessor();
+await audio.start(onChunk: (chunk, isFinal) => runner.pushAudio(chunk, isFinal: isFinal));
+
+// Or use SDK's built-in microphone on Android / iOS / Web:
+// await runner.startListening();
+
+// On stop:
+await audio.stop();
+await runner.finishTake();
+await sub.cancel();
+```
+
+### 2. Direct Session Binding (`model.listen()` + `TajweedSessionBinder`)
+```dart
+import 'package:flutter/services.dart';
+import 'package:quran_tarteel/quran_tarteel.dart';
+
+final wordsPhonemesJson = await rootBundle.loadString('assets/model/words_phonemes.json');
+final repo = QuranRepository.fromJsonString(wordsPhonemesJson);
 
 final qalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(model);
 final scorer = QuranScorer(
@@ -92,7 +125,7 @@ await binder.finishAndFlush(session);
 ```
 
 ### 3. Adding Scoring to an App That Already Owns `TajweedClient` / `TajweedModel`
-Import `quran_tarteel.dart` alongside your existing `quranlab_tajweedformer` setup. Use `repo.loadModelBytes(zfxBytes, model: model)` and bind any open `TajweedSession` with `TajweedSessionBinder(vocab: model.tokens, scorer: scorer)` — `quran_tarteel` never takes ownership of `client`, `model`, or `session`. See [doc/API_GUIDE.md](doc/API_GUIDE.md) for details.
+Import `quran_tarteel.dart` alongside your existing `quranlab_tajweedformer` setup. Use `repo.loadJsonString(wordsPhonemesJson)` and bind any open `TajweedSession` with `TajweedSessionBinder(vocab: model.tokens, scorer: scorer)` — `quran_tarteel` never takes ownership of `client`, `model`, or `session`. See [doc/API_GUIDE.md](doc/API_GUIDE.md) for details.
 
 ### 4. Voice Search (`VoiceSearchController`)
 ```dart
@@ -123,18 +156,21 @@ search.onSearchResult.listen((VoiceSearchResult? result) {
 - **[Documentation Index & Architecture](doc/README.md)**
 - **[API, SDK Wiring & Configuration](doc/API_GUIDE.md)** — API key setup, 4 integration modes, custom PCM streaming (`AudioProcessor`), `TrackerConfig` / `MatchingPolicy`, and error codes.
 - **[Voice Search & Auto-Reanchor](doc/VOICE_SEARCH_AND_REANCHOR.md)** — Fuzzy index, `VoiceSearchController` API, uniqueness scoring, and forward stall recovery.
-- **[Tajweed Rules & Grading](doc/TAJWEED_RULES_AND_GRADING.md)** — `expected_tj3.zfx` rule IDs (`1..11`), thresholds per `RecitationSpeed`, bidirectional blank attribution, Qalqalah burst scoring, `HeldFrontierShield`, and `ReciterError` interpretation.
+- **[Tajweed Rules & Grading](doc/TAJWEED_RULES_AND_GRADING.md)** — `words_phonemes.json` rule IDs (`1..11`), thresholds per `RecitationSpeed`, bidirectional blank attribution, Qalqalah burst scoring, `HeldFrontierShield`, and `ReciterError` interpretation.
 
 ---
 
 ## Requirements
 
-1. **QuranLab API Key** (`qlk_v1_...` from [sdk.quranlab.ai](https://sdk.quranlab.ai)).
-2. **Platform configuration** for `quranlab_tajweedformer`:
-   - Android: `minSdk >= 26`
-   - iOS: iOS 15+, `NSMicrophoneUsageDescription` in `Info.plist`, and simulator `EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`
-3. **`expected_tj3.zfx` asset** for `QuranRepository`, `QuranScorer`, and `VoiceSearchController`.
-4. **Raw PCM helper (`AudioProcessor`):** Optional; only needed if you push your own 16 kHz audio stream into `model.session()`. Standard mic capture can use `model.listen()`.
+1. **QuranLab API Key** (`qlk_v1_...` from [sdk.quranlab.ai](https://sdk.quranlab.ai)) — apps key for Android/iOS, desktop key for Windows/Linux, web key for Web.
+2. **Platform configuration** for `quranlab_tajweedformer` (`^4.1.0`):
+   - **Android:** `minSdk >= 26`
+   - **iOS:** iOS 15+, `NSMicrophoneUsageDescription` in `Info.plist`, and simulator `EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`
+   - **Windows:** Windows 10+ x64, Visual Studio C++ tools; unpackaged apps pass `TajweedClientOptions(appId: '...')` and use `AudioProcessor` + `runner.pushAudio(...)` / `model.session()` (the C SDK has no microphone so `model.listen()` returns `runtime_unsupported`).
+   - **Linux:** x86-64, `git`, `libcurl`, and OpenSSL 3 dev headers; uses GTK application id and `AudioProcessor` / `model.session()`.
+   - **Web:** HTTPS (or `http://localhost` with a dev key); configure any Content-Security-Policy and Service Worker rules per `quranlab_tajweedformer` documentation so its loader/iframe and model fetches are permitted. Both `AudioProcessor` (`model.session()`) and `model.listen()` work on Web.
+3. **`words_phonemes.json` asset** for `QuranRepository`, `QuranScorer`, and `VoiceSearchController`.
+4. **Raw PCM helper (`AudioProcessor`):** Captures 16 kHz mono PCM via `package:record` on Android, iOS, Windows, macOS, Linux, and Web.
 
 ---
 

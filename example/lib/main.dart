@@ -167,15 +167,15 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
         );
       }
 
+      // For unpackaged Windows apps without package identity, pass:
+      // options: TajweedClientOptions(appId: 'com.example.app')
       _client = await TajweedClient.create(_apiKey);
       final model = await _client!.model();
       _model = model;
 
-      final zfxData = await rootBundle.load('assets/model/expected_tj3.zfx');
-      _repository.loadModelBytes(
-        zfxData.buffer.asUint8List(zfxData.offsetInBytes, zfxData.lengthInBytes),
-        model: model,
-      );
+      final wordsPhonemesJson =
+          await rootBundle.loadString('assets/model/words_phonemes.json');
+      _repository.loadJsonString(wordsPhonemesJson);
 
       if (_scorer.tajweedConfig.checkQalqalah) {
         final tau = TajweedTakeDecoder.requireValidatedQalqalahTau(model);
@@ -372,7 +372,7 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
                         )
                       : ListView.separated(
                           itemCount: _sessionMistakes.length,
-                          separatorBuilder: (_, __) =>
+                          separatorBuilder: (_, _) =>
                               const Divider(height: 16),
                           itemBuilder: (ctx, i) {
                             final m = _sessionMistakes[i];

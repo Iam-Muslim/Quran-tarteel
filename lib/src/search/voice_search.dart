@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import '../core_types.dart';
 import '../reference/quran_repository.dart';
-import '../reference/zfx_loader.dart';
+import '../reference/words_phonemes_loader.dart';
 import 'fuzzy_matcher.dart';
 import 'search_transport_io.dart'
     if (dart.library.js_interop) 'search_transport_web.dart';
@@ -50,34 +50,74 @@ class PhoneticSearch {
   bool get isLoaded => _isLoaded;
   Uint8List? get coreCodeMask => _coreCodeMask;
 
-  Future<void> load(TajweedFormerReferenceReader reader) async {
+  static void _markMaskChars(Uint8List mask, String text) {
+    for (int i = 0; i < text.length; i++) {
+      final int code = text.codeUnitAt(i);
+      if (code < 2048) mask[code] = 1;
+    }
+  }
+
+  static Uint8List _newMask() => Uint8List(2048)
+    ..[PhoneticSymbols.vowelACodeUnit] = 1
+    ..[PhoneticSymbols.vowelICodeUnit] = 1
+    ..[PhoneticSymbols.vowelUCodeUnit] = 1;
+
+  Future<void> load(QuranRepository repository) async {
     if (_isLoaded) return;
+    if (!repository.isLoaded) {
+      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
+    }
 
     final StringBuffer phBuffer = StringBuffer();
     final List<int> coords = [];
-    reader.forEachNonControlToken((surah, ayah, wordIdx, tokStr) {
-      phBuffer.write(tokStr);
-      for (int c = 0; c < tokStr.length; c++) {
-        coords.add(surah);
-        coords.add(ayah);
-        coords.add(wordIdx);
+    final Uint8List mask = _newMask();
+
+    final int surahCount = repository.surahCount;
+    for (int surah = 1; surah <= surahCount; surah++) {
+      for (final verse in repository.getSurah(surah)) {
+        final words = verse.phonemeWords;
+        final forms = verse.wordForms;
+        for (int wordIdx = 0; wordIdx < words.length; wordIdx++) {
+          final String word = words[wordIdx];
+          phBuffer.write(word);
+          _markMaskChars(mask, word);
+          for (int c = 0; c < word.length; c++) {
+            coords.add(surah);
+            coords.add(verse.ayah);
+            coords.add(wordIdx);
+          }
+          if (wordIdx < forms.length) {
+            for (final alt in forms[wordIdx]) {
+              _markMaskChars(mask, alt);
+            }
+          }
+        }
       }
-    });
+    }
 
     _refPhNorm = phBuffer.toString();
     _indexArray = Uint16List.fromList(coords);
-    _coreCodeMask = buildCoreCodeMask(reader.tokens);
+    _coreCodeMask = mask;
     await _worker.start(_refPhNorm);
     _isLoaded = true;
   }
 
-  static Uint8List buildCoreCodeMask(PhonemeVocabulary tokens) {
-    final arr = Uint8List(2048);
-    for (final tok in tokens.names) {
-      if (PhoneticSymbols.isControlToken(tok)) continue;
-      for (int i = 0; i < tok.length; i++) {
-        final code = tok.codeUnitAt(i);
-        if (code < 2048) arr[code] = 1;
+  static Uint8List buildCoreCodeMask(QuranRepository repository) {
+    if (!repository.isLoaded) {
+      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
+    }
+    final arr = _newMask();
+    final int surahCount = repository.surahCount;
+    for (int surah = 1; surah <= surahCount; surah++) {
+      for (final verse in repository.getSurah(surah)) {
+        for (final word in verse.phonemeWords) {
+          _markMaskChars(arr, word);
+        }
+        for (final forms in verse.wordForms) {
+          for (final alt in forms) {
+            _markMaskChars(arr, alt);
+          }
+        }
       }
     }
     return arr;
@@ -253,7 +293,7 @@ class VoiceSearchController {
           throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
         }
         final search = PhoneticSearch();
-        await search.load(repository.reference);
+        await search.load(repository);
         final mask = search.coreCodeMask!;
         _normalizedPrefixes = [
           for (final p in ignorePrefixes)

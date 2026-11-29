@@ -1,113 +1,48 @@
-import 'dart:typed_data';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/scoring.dart';
 
-const PhonemeVocabulary _testVocab = PhonemeVocabulary(
-  names: ['<blk>', '|', 'ب', 'س', 'م', 'ل', 'ه', 'a', 'i', 'u'],
-  blank: 0,
-  wordBar: 1,
-);
-
-/// Builds a minimal valid ZFTJEXP1 binary table with 1 surah, 2 ayahs:
-/// Ayah 1: word 0 = "بiسm" (with Madd rule on 'a' in word 1) -> actually let's make:
-/// Ayah 1: word 0 = "بiس", word 1 = "مaa" (Madd ruleId=1 on 'aa')
+/// Builds a minimal valid `words_phonemes.json` payload with 1 surah, 2 ayahs:
+/// Ayah 1: word 0 = "بiس", word 1 = "مaa" (Madd Normal ruleId=1 on 'aa')
 /// Ayah 2: word 0 = "لaهu"
-Uint8List _buildSyntheticZfx() {
-  // Tokens for Ayah 1: ب(2) i(8) س(3) |(1) م(4) a(7) a(7)  -> 7 tokens, 2 words
-  // Tokens for Ayah 2: ل(5) a(7) ه(6) u(9)                -> 4 tokens, 1 word
-  final tokens = <int>[2, 8, 3, 1, 4, 7, 7, 5, 7, 6, 9];
-  final words = <int>[0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0];
-  // Set Madd class 1 (bits 9..11 = 1) on indices 5,6 ('a','a') in ayah 1
-  final flags = <int>[0, 0, 0, 0, 0, 1 << 9, 1 << 9, 0, 0, 0, 0];
-
-  // 2 madd entries for ayah 1 (tokenIndex 5 & 6 local to ayah 1)
-  final maddEntries = <List<int>>[
-    [5, 1, 0, 1 << 1, 0, 2, 1],
-    [6, 1, 0, 1 << 1, 0, 2, 1],
-  ];
-
-  const int headerSize = 160;
-  const int offAyahCounts = headerSize; // 1 surah * 2 = 2 bytes -> align to 4
-  const int offAyahIndex = offAyahCounts + 4; // 2 ayahs * 20 = 40
-  final int offTokens = offAyahIndex + 40;
-  final int offWords = offTokens + tokens.length;
-  final int offFlags = (offWords + words.length + 1) & ~1;
-  final int offMadd = offFlags + flags.length * 2;
-  final int fileSize = offMadd + maddEntries.length * 8;
-
-  final bytes = Uint8List(fileSize);
-  final bd = ByteData.sublistView(bytes);
-
-  const magic = [0x5A, 0x46, 0x54, 0x4A, 0x45, 0x58, 0x50, 0x31];
-  for (int i = 0; i < 8; i++) {
-    bytes[i] = magic[i];
-  }
-  bd.setUint32(8, 1, Endian.little); // version
-  bd.setUint32(12, headerSize, Endian.little);
-  bd.setUint32(16, fileSize, Endian.little);
-  bd.setUint32(20, 1, Endian.little); // surahs
-  bd.setUint32(24, 2, Endian.little); // totalAyahs
-  bd.setUint32(28, tokens.length, Endian.little);
-  bd.setUint32(32, maddEntries.length, Endian.little);
-  bd.setUint32(36, 0, Endian.little); // formsBytes
-
-  bd.setUint32(104, offAyahCounts, Endian.little);
-  bd.setUint32(108, offAyahIndex, Endian.little);
-  bd.setUint32(112, offTokens, Endian.little);
-  bd.setUint32(116, offWords, Endian.little);
-  bd.setUint32(120, offFlags, Endian.little);
-  bd.setUint32(124, offMadd, Endian.little);
-  bd.setUint32(128, fileSize, Endian.little);
-
-  bd.setUint16(offAyahCounts, 2, Endian.little);
-
-  // Ayah 1 record
-  bd.setUint32(offAyahIndex, 0, Endian.little); // firstToken
-  bd.setUint32(offAyahIndex + 4, 0, Endian.little); // firstMadd
-  bd.setUint32(offAyahIndex + 8, 0, Endian.little); // formsOff
-  bd.setUint16(offAyahIndex + 12, 7, Endian.little); // tokCount
-  bd.setUint16(offAyahIndex + 14, 2, Endian.little); // maddCount
-  bytes[offAyahIndex + 16] = 2; // wordCount
-
-  // Ayah 2 record
-  bd.setUint32(offAyahIndex + 20, 7, Endian.little);
-  bd.setUint32(offAyahIndex + 24, 2, Endian.little);
-  bd.setUint32(offAyahIndex + 28, 0, Endian.little);
-  bd.setUint16(offAyahIndex + 32, 4, Endian.little);
-  bd.setUint16(offAyahIndex + 34, 0, Endian.little);
-  bytes[offAyahIndex + 36] = 1;
-
-  for (int i = 0; i < tokens.length; i++) {
-    bytes[offTokens + i] = tokens[i];
-    bytes[offWords + i] = words[i];
-    bd.setUint16(offFlags + i * 2, flags[i], Endian.little);
-  }
-  for (int i = 0; i < maddEntries.length; i++) {
-    final e = maddEntries[i];
-    final off = offMadd + i * 8;
-    bd.setUint16(off, e[0], Endian.little);
-    bytes[off + 2] = e[1];
-    bytes[off + 3] = e[2];
-    bytes[off + 4] = e[3];
-    bytes[off + 5] = e[4];
-    bytes[off + 6] = e[5];
-    bytes[off + 7] = e[6];
-  }
-
-  return bytes;
+const String _syntheticJson = '''
+{
+  "1:1": [
+    {"p": "بiس"},
+    {
+      "p": "مaa",
+      "r": [{"id": 1}],
+      "c": [0, 1, 1]
+    }
+  ],
+  "1:2": [
+    {"p": "لaهu"}
+  ]
 }
+''';
 
 void main() {
-  group('QuranRepository & ZFX strict loading', () {
-    test('rejects corrupted ZFX bytes with QuranTarteelException', () {
-      expect(
-        () => QuranRepository.fromZfxBytes(
-          Uint8List.fromList([1, 2, 3, 4]),
-          vocabulary: _testVocab,
-        ),
-        throwsA(isA<QuranTarteelException>()),
-      );
+  group('QuranRepository & words_phonemes.json strict loading', () {
+    test('rejects malformed or schema-invalid JSON with QuranTarteelException', () {
+      for (final bad in const [
+        'not json',
+        '[]',
+        '{}',
+        '{"1:1": [{"p": ""}]}',
+        '{"1:1": [{"p": "ب", "r": [{"id": 1}]}]}',
+        '{"1:1": [{"p": "ب", "r": [{"id": 99}], "c": [1]}]}',
+        '{"1:2": [{"p": "ب"}]}',
+      ]) {
+        expect(
+          () => QuranRepository.fromJsonString(bad),
+          throwsA(
+            isA<QuranTarteelException>().having(
+              (e) => e.code,
+              'code',
+              QuranTarteelErrorCode.invalidReferenceData,
+            ),
+          ),
+        );
+      }
     });
 
     test('throws uninitialized before load and RangeError on invalid coords', () {
@@ -117,10 +52,7 @@ void main() {
         throwsA(isA<QuranTarteelException>()),
       );
 
-      final repo = QuranRepository.fromZfxBytes(
-        _buildSyntheticZfx(),
-        vocabulary: _testVocab,
-      );
+      final repo = QuranRepository.fromJsonString(_syntheticJson);
       expect(repo.surahCount, 1);
       expect(() => repo.getSurah(2), throwsRangeError);
       expect(() => repo.getVerse(1, 3), throwsRangeError);
@@ -129,52 +61,29 @@ void main() {
       final ayah1 = repo.getVerse(1, 1);
       expect(ayah1.phonemeWords, ['بiس', 'مaa']);
       expect(ayah1.wordRules[1].single.ruleId, 1);
+      expect(ayah1.wordRules[1].single.goldenLen, 2);
+      expect(ayah1.wordCharClasses[0], [0, 0, 0]);
+      expect(ayah1.wordCharClasses[1], [0, 1, 1]);
     });
 
-    test('rejects duplicate unforced loadBytes and mismatched tokensSha256', () {
-      final bytes = _buildSyntheticZfx();
-      final repo = QuranRepository.fromZfxBytes(bytes, vocabulary: _testVocab);
+    test('rejects duplicate unforced loadJsonString and allows forceReload', () {
+      final repo = QuranRepository.fromJsonString(_syntheticJson);
 
       expect(
-        () => repo.loadBytes(bytes, vocabulary: _testVocab),
+        () => repo.loadJsonString(_syntheticJson),
         throwsStateError,
       );
 
-      // Zeroed header digest in synthetic table matches 64 zeros and rejects mismatch.
       expect(
-        () => repo.loadBytes(
-          bytes,
-          vocabulary: _testVocab,
-          expectedTokensSha256: '0' * 64,
-          forceReload: true,
-        ),
+        () => repo.loadJsonString(_syntheticJson, forceReload: true),
         returnsNormally,
-      );
-
-      expect(
-        () => repo.loadBytes(
-          bytes,
-          vocabulary: _testVocab,
-          expectedTokensSha256: 'a' * 64,
-          forceReload: true,
-        ),
-        throwsA(
-          isA<QuranTarteelException>().having(
-            (e) => e.code,
-            'code',
-            QuranTarteelErrorCode.invalidReferenceData,
-          ),
-        ),
       );
     });
   });
 
   group('QuranScorer alignment & Tajweed frontier shield', () {
     test('commits words and evaluates Madd holding across frontier', () async {
-      final repo = QuranRepository.fromZfxBytes(
-        _buildSyntheticZfx(),
-        vocabulary: _testVocab,
-      );
+      final repo = QuranRepository.fromJsonString(_syntheticJson);
       final scorer = QuranScorer(
         repository: repo,
         config: const TrackerConfig(
@@ -241,10 +150,7 @@ void main() {
     });
 
     test('throws disposed on lifecycle mutators after dispose()', () async {
-      final repo = QuranRepository.fromZfxBytes(
-        _buildSyntheticZfx(),
-        vocabulary: _testVocab,
-      );
+      final repo = QuranRepository.fromJsonString(_syntheticJson);
       final scorer = QuranScorer(repository: repo);
       await scorer.initialize();
       scorer.dispose();

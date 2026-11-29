@@ -2,9 +2,9 @@
 // Canonical Tajweed rules, duration thresholds, factory, and typed diagnostic models.
 
 import '../config.dart';
-import '../reference/zfx_loader.dart';
+import '../reference/words_phonemes_loader.dart';
 
-/// Canonical Tajweed rule classification matching expected_tj3.zfx taxonomy.
+/// Canonical Tajweed rule classification matching the `words_phonemes.json` taxonomy.
 enum TajweedRuleType {
   maddNormal(1),
   maddMonfasel(2),

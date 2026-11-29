@@ -28,7 +28,7 @@ dependencies:
   flutter:
     sdk: flutter
   record: ">=6.0.0 <8.0.0"
-  quranlab_tajweedformer: ^4.0.4
+  quranlab_tajweedformer: ^4.1.0
 
 dev_dependencies:
   flutter_test:

@@ -8,7 +8,7 @@ import 'src/core_types.dart';
 import 'src/dictation/transcript_normalizer.dart';
 import 'src/dictation/worker.dart';
 import 'src/reference/quran_repository.dart';
-import 'src/reference/zfx_loader.dart';
+import 'src/reference/words_phonemes_loader.dart';
 
 export 'src/config.dart'
     show
@@ -25,12 +25,11 @@ export 'src/core_types.dart'
         QuranCoordinate,
         PhoneticSymbols,
         TokenNeuralAcoustics,
-        TranscriptionResult,
-        PhonemeVocabulary;
+        TranscriptionResult;
 export 'src/dictation/worker.dart'
     show WordEvaluationVerdict, WordMatchedEvent, AutoReanchorEvent;
 export 'src/reference/quran_repository.dart' show QuranRepository;
-export 'src/reference/zfx_loader.dart'
+export 'src/reference/words_phonemes_loader.dart'
     show WordTajweedRule, ComposedWord, QuranVerse, ContinuousQuranWord;
 export 'src/search/voice_search.dart'
     show AyahSearchMatch, VoiceSearchResult, VoiceSearchController;
@@ -114,8 +113,7 @@ class QuranScorer {
 
   /// Starts the background phoneme alignment isolate.
   ///
-  /// [repository] must already be loaded with `expected_tj3.zfx` bytes and
-  /// a [PhonemeVocabulary].
+  /// [repository] must already be loaded with `words_phonemes.json`.
   Future<void> initialize() async {
     _requireActive();
     if (_isInitialized) return;

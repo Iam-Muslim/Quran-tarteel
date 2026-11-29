@@ -2,12 +2,30 @@
 
 ## 1. Adding the QuranLab API Key
 
-`quranlab_tajweedformer` requires one process-wide `TajweedClient` initialized with a `qlk_v1_...` key from [sdk.quranlab.ai](https://sdk.quranlab.ai).
+`quranlab_tajweedformer` (`^4.1.0`) requires one process-wide `TajweedClient` initialized with a `qlk_v1_...` key from [sdk.quranlab.ai](https://sdk.quranlab.ai):
+- **Android / iOS:** Apps key
+- **Windows / Linux:** Desktop key (unpackaged Windows apps must also pass `TajweedClientOptions(appId: 'com.example.app')`)
+- **Web:** Web key configured for your origin(s)
 
-Passing the key string to `TajweedClient.create(apiKey)` is the only and most direct activation call supported by the SDK:
+The easiest direct integration uses `TajweedSdkRunner`:
 
 ```dart
-final client = await TajweedClient.create(apiKey);
+final runner = TajweedSdkRunner(
+  apiKey: const String.fromEnvironment('QURANLAB_KEY'),
+  clientOptions: const TajweedClientOptions(
+    appId: 'com.example.app', // required for unpackaged Windows builds
+  ),
+);
+await runner.initialize();
+```
+
+Or initialize `TajweedClient` directly:
+
+```dart
+final client = await TajweedClient.create(
+  apiKey,
+  options: const TajweedClientOptions(appId: 'com.example.app'),
+);
 final model = await client.model();
 ```
 
@@ -19,11 +37,13 @@ Common ways to supply `apiKey` cleanly:
   ```dart
   const key = String.fromEnvironment('QURANLAB_KEY');
   ```
-- **Direct constant or backend-fetched string** passed to `TajweedClient.create(key)`.
+- **Direct constant or backend-fetched string** passed to `TajweedSdkRunner` or `TajweedClient.create(key)`.
 
 Notes on SDK behavior:
 - `client.model()` downloads/verifies the model bundle (~56 MB) on first launch and caches it locally afterwards.
-- Keep `TajweedClient` and `TajweedModel` as app-level singletons (do not re-create per screen or take); only open/close `TajweedSession` per recording take.
+- Keep `TajweedSdkRunner` / `TajweedClient` and `TajweedModel` as app-level singletons (do not re-create per screen or take); only open/close `TajweedSession` per recording take.
+- On **Windows & Linux**, the C SDK has no microphone (`model.listen()` throws `runtime_unsupported`): capture 16 kHz PCM with `AudioProcessor` and call `runner.pushAudio(...)` / `session.push(...)`.
+- On **Web**, both `AudioProcessor` (`model.session()`) and `model.listen()` work; ensure your Content-Security-Policy and Service Worker do not block `quranlab_tajweedformer`'s cross-origin loader, worker, or model requests.
 
 ---
 
@@ -40,10 +60,9 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 final client = await TajweedClient.create(apiKey);
 final model = await client.model();
 
-// 2. Load expected_tj3.zfx into QuranRepository
-final zfxData = await rootBundle.load('assets/model/expected_tj3.zfx');
-final zfxBytes = zfxData.buffer.asUint8List(zfxData.offsetInBytes, zfxData.lengthInBytes);
-final repo = QuranRepository()..loadModelBytes(zfxBytes, model: model);
+// 2. Load words_phonemes.json into QuranRepository
+final jsonStr = await rootBundle.loadString('assets/model/words_phonemes.json');
+final repo = QuranRepository.fromJsonString(jsonStr);
 
 // 3. Configure and start QuranScorer
 final qalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(model);
@@ -89,11 +108,10 @@ scorer.dispose();
 If your app already creates `TajweedClient`, holds a `TajweedModel`, and starts `TajweedSession`s:
 
 1. Ensure sessions request `TajweedTakeDecoder.activeHeads` (`['log_probs', 'attr_qalqalah', 'conf']`) and `topK: TajweedTakeDecoder.defaultTopK` (`6`) when grading Tajweed (`TajweedTakeDecoder.wordOnlyHeads` = `['log_probs', 'conf']` suffices for plain tracking/search).
-2. Load `expected_tj3.zfx` directly against your existing `TajweedModel`:
+2. Load `words_phonemes.json` directly into `QuranRepository`:
    ```dart
-   final repo = QuranRepository()..loadModelBytes(zfxBytes, model: model);
+   final repo = QuranRepository.fromJsonString(wordsPhonemesJson);
    ```
-   (Or `repo.loadSdkBytes(zfxBytes, tokens: model.tokens, expectedTokensSha256: ...)`.)
 3. Create `QuranScorer` + `TajweedSessionBinder` and attach your existing `TajweedSession`:
    ```dart
    final scorer = QuranScorer(
@@ -174,11 +192,7 @@ Zero Flutter or `record` imports — usable in server/CLI Dart tools, unit tests
 ```dart
 import 'package:quran_tarteel/scoring.dart';
 
-final repo = QuranRepository.fromZfxBytes(
-  zfxBytes,
-  vocabulary: PhonemeVocabulary(names: vocabNames, blank: 0, wordBar: 1),
-  expectedTokensSha256: expectedSha, // optional strict check
-);
+final repo = QuranRepository.fromJsonString(wordsPhonemesJson);
 final scorer = QuranScorer(
   repository: repo,
   isTajweed: true,
@@ -257,7 +271,7 @@ Structural word-gate invariants enforced by `QuranDictationMatcher`:
 - Terminal deleted Madd (2+ deleted Madd chars at word end) fails matching so held endings aren't prematurely committed.
 - Deleting the last consonant always fails matching; deleting the first consonant when `matchStart > 0` fails matching.
 - High-confidence non-acoustic consonant substitutions (`confScore >= highConfidenceThreshold` and `altProb < minAltProbThreshold`) always fail matching.
-- Words with multiple acceptable Tajweed/Waqf/Wasl pronunciations (`surahWordForms` from `expected_tj3.zfx`) are evaluated against canonical + alternate forms via `VariantWordMatcher`.
+- Words with multiple acceptable Tajweed/Waqf/Wasl pronunciations (`surahWordForms` from `words_phonemes.json`) are evaluated against canonical + alternate forms via `VariantWordMatcher`.
 
 ---
 
@@ -269,9 +283,9 @@ Every failure condition raises a typed `QuranTarteelException(code, [cause])`:
 | :--- | :--- |
 | `uninitialized` | `initialize()` / `setTarget*` / `feedTranscript` / `VoiceSearchController` before repository or scorer is initialized. |
 | `disposed` | Using `QuranScorer` or `TajweedSessionBinder` after `dispose()`. |
-| `invalidReferenceData` | Malformed `expected_tj3.zfx` (`ZFTJEXP1` header/size/version), empty vocabulary, or `tokensSha256` mismatch. |
-| `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null`, `requireValidatedQalqalahTau(model)` finds no `'validated'` threshold, or `loadModelBytes(..., verifyTokensSha256: true)` sees missing `model.calibration?.tokensSha256`. |
+| `invalidReferenceData` | Malformed `words_phonemes.json` structure, non-contiguous surah/ayah keys, or invalid rule/class metadata. |
+| `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null`, or `requireValidatedQalqalahTau(model)` finds no `'validated'` threshold. |
 | `missingAcousticHead` | `log_probs` is missing, or `requireQalqalahHead: true` and `attr_qalqalah` is missing / `classes < 3` / invalid `frameMs`. |
 | `isolateStartTimeout` | Background alignment isolate did not complete startup handshake within 10 seconds. |
 
-Repository loading guard: calling `repo.loadBytes(...)` / `loadSdkBytes(...)` / `loadModelBytes(...)` twice throws `StateError` unless `forceReload: true`.
+Repository loading guard: calling `repo.loadJsonString(...)` / `loadJsonMap(...)` twice throws `StateError` unless `forceReload: true`.

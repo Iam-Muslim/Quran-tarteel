@@ -5,7 +5,7 @@ import 'dart:math';
 
 import '../config.dart';
 import '../core_types.dart';
-import '../reference/zfx_loader.dart';
+import '../reference/words_phonemes_loader.dart';
 import 'tajweed_types.dart';
 
 export 'tajweed_types.dart';

@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **[API, SDK Wiring & Configuration](API_GUIDE.md)** | API key activation, all wiring modes (full SDK, existing-SDK scoring-only, custom PCM `AudioProcessor`, pure-Dart `scoring.dart`, model-output-only), `TrackerConfig`, `MatchingPolicy`, lifecycle, and exceptions. |
 | **[Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md)** | `VoiceSearchController`, `PhoneticSearch`, prefix ignoring, adaptive ratios, uniqueness detection, and `AutoReanchorFinder` forward stall recovery. |
-| **[Tajweed Rules & Grading](TAJWEED_RULES_AND_GRADING.md)** | `expected_tj3.zfx` rule taxonomy (`1..11`), `TajweedConfig`, `RecitationSpeed` duration tables, `SpanDurationCalculator`, `HeldFrontierShield`, Qalqalah burst scoring, and `WordMatchedEvent` / `ReciterError`. |
+| **[Tajweed Rules & Grading](TAJWEED_RULES_AND_GRADING.md)** | `words_phonemes.json` rule taxonomy (`1..11`), `TajweedConfig`, `RecitationSpeed` duration tables, `SpanDurationCalculator`, `HeldFrontierShield`, Qalqalah burst scoring, and `WordMatchedEvent` / `ReciterError`. |
 
 ## Data Flow
 
@@ -52,11 +52,11 @@ lib/
 └── src/
     ├── audio_processor.dart        # 16 kHz mono PCM-16LE -> Float32 mic recorder & Pcm16StreamNormalizer
     ├── config.dart                 # RecitationSpeed, TajweedConfig, MatchingStrictness, MatchingPolicy, ReanchorPolicy, TrackerConfig
-    ├── core_types.dart             # QuranTarteelException, QuranCoordinate, PhoneticSymbols, TranscriptionResult, PhonemeVocabulary
-    ├── sdk_bridge.dart             # vocabularyFromSdk, QuranRepositorySdkExtension, TajweedTakeDecoder
+    ├── core_types.dart             # QuranTarteelException, QuranCoordinate, PhoneticSymbols, TranscriptionResult
+    ├── sdk_bridge.dart             # TajweedTakeDecoder
     ├── reference/
     │   ├── quran_repository.dart   # In-memory Surah/Ayah phoneme & rule cache
-    │   └── zfx_loader.dart         # 'ZFTJEXP1' binary parser, MaddEntry, WordTajweedRule, ComposedWord, QuranVerse
+    │   └── words_phonemes_loader.dart # Strict words_phonemes.json parser, WordTajweedRule, ComposedWord, QuranVerse
     ├── dictation/
     │   ├── auto_reanchor.dart      # AutoReanchorFinder (forward fuzzy scan + Mutashabihat ambiguity guard)
     │   ├── sequencer.dart          # DictationSequencer (sliding window, skip-word verification, frontier shield calls, commits)

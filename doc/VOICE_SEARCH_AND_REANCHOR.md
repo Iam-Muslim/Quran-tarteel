@@ -5,7 +5,7 @@
 `VoiceSearchController` searches all 6,236 ayahs in an off-main-thread worker (`SearchWorkerTransport`: `Isolate` on IO, in-process on Web) using `PhoneticSearch`.
 
 ### How Indexing & Normalization Work
-1. `preloadIndex()` iterates every non-control token in `expected_tj3.zfx` (`<blk>`, `|`, `<foreign>` skipped), builds a contiguous global phoneme string paired with `(surah, ayah, wordIdx)` coordinates, and builds a 2048-code-unit `coreCodeMask` from the vocabulary.
+1. `preloadIndex()` iterates every word in `words_phonemes.json` (`QuranRepository`), builds a contiguous global phoneme string paired with `(surah, ayah, wordIdx)` coordinates, and builds a 2048-code-unit `coreCodeMask` from all loaded phoneme characters.
 2. `PhoneticSearch.normalizeQuery(query, coreCodeMask: mask)` filters out non-vocab chars, collapses consecutive identical consonants (`cc -> c`), and caps consecutive identical vowels at 2 (`aaa -> aa`, preserving Madd length while preventing long-hold bloat).
 3. `fuzzy_matcher.dart` runs Gene Myers' 64-bit bit-parallel approximate string search (`findNearMatches`) for queries `<= 64` chars, falling back to DP for longer queries, then refines each match start in reverse so minimal-distance spans are exact.
 

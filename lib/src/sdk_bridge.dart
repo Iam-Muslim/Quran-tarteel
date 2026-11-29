@@ -3,69 +3,16 @@
 
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
 import 'core_types.dart';
-import 'reference/quran_repository.dart';
 
-/// Converts SDK [TajweedTokens] into a pure-Dart [PhonemeVocabulary].
-PhonemeVocabulary vocabularyFromSdk(TajweedTokens tokens) => PhonemeVocabulary(
-      names: tokens.names,
-      blank: tokens.blank,
-      wordBar: tokens.wordBar,
-    );
-
-/// Convenience SDK loaders on [QuranRepository].
-extension QuranRepositorySdkExtension on QuranRepository {
-  /// Loads `expected_tj3.zfx` bytes directly using SDK [TajweedTokens].
-  ///
-  /// When [expectedTokensSha256] is provided, verifies it against the `.zfx`
-  /// header digest and throws [QuranTarteelException] on mismatch.
-  void loadSdkBytes(
-    Uint8List bytes, {
-    required TajweedTokens tokens,
-    String? expectedTokensSha256,
-    bool forceReload = false,
-  }) {
-    loadBytes(
-      bytes,
-      vocabulary: vocabularyFromSdk(tokens),
-      expectedTokensSha256: expectedTokensSha256,
-      forceReload: forceReload,
-    );
-  }
-
-  /// Loads `expected_tj3.zfx` bytes directly from an open [TajweedModel],
-  /// verifying [TajweedCalibration.tokensSha256] when [verifyTokensSha256] is
-  /// `true`. Throws [QuranTarteelException] if verification is enabled and the
-  /// model exposes no `tokensSha256`.
-  void loadModelBytes(
-    Uint8List bytes, {
-    required TajweedModel model,
-    bool verifyTokensSha256 = true,
-    bool forceReload = false,
-  }) {
-    String? sha;
-    if (verifyTokensSha256) {
-      final String? modelSha = model.calibration?.tokensSha256;
-      if (modelSha == null || modelSha.isEmpty) {
-        throw const QuranTarteelException(
-          QuranTarteelErrorCode.missingCalibrationThreshold,
-          'model.calibration.tokensSha256 is required when verifyTokensSha256 is true',
-        );
-      }
-      sha = modelSha;
-    }
-    loadBytes(
-      bytes,
-      vocabulary: vocabularyFromSdk(model.tokens),
-      expectedTokensSha256: sha,
-      forceReload: forceReload,
-    );
-  }
-}
+/// Callback invoked when a bound SDK session or runner emits a stream error.
+typedef TajweedSessionErrorCallback = void Function(
+  Object error,
+  StackTrace stackTrace,
+);
 
 /// Stateless/per-take extractor that converts [TajweedChunk] and [TajweedHeads]
 /// outputs from `quranlab_tajweedformer` into [TranscriptionResult]s without owning
@@ -170,7 +117,7 @@ class TajweedTakeDecoder {
         final logProbsHead = chunk.heads['log_probs'];
         if (qalMs != null && qalMs > 0 && logProbsHead != null) {
           final int trimQal =
-              chunk.firstFrame * (logProbsHead.frameMs ~/ qalMs);
+              (chunk.firstFrame * logProbsHead.frameMs) ~/ qalMs;
           if (_qalqalahFrameProbs.length > trimQal) {
             _qalqalahFrameProbs.removeRange(trimQal, _qalqalahFrameProbs.length);
           }
@@ -200,6 +147,7 @@ class TajweedTakeDecoder {
     TajweedHeads heads, {
     int streamEpoch = 0,
   }) {
+    resetTake();
     final decoded = heads.decoded();
     final logProbsHead = heads['log_probs'];
     if (logProbsHead == null || logProbsHead.frameMs <= 0) {
@@ -251,7 +199,7 @@ class TajweedTakeDecoder {
         qalqalahHead.frameMs > 0) {
       final int frameMs = qalqalahHead.frameMs;
       _qalqalahFrameMs = frameMs;
-      final int chunkOffset = firstFrame * (baseFrameMs ~/ frameMs);
+      final int chunkOffset = (firstFrame * baseFrameMs) ~/ frameMs;
       final int needed = chunkOffset + qalqalahHead.frames;
       while (_qalqalahFrameProbs.length < needed) {
         _qalqalahFrameProbs.add(0.0);
@@ -318,7 +266,7 @@ class TajweedTakeDecoder {
     }
 
     return TranscriptionResult(
-      text: formatDecodedText(decoded.tokens),
+      text: formatDecodedText(decoded.tokens, wordBarId: vocab.wordBar),
       isFinal: decoded.isFinal,
       startTime: startMs,
       tokens: tokenStrings,
@@ -331,12 +279,16 @@ class TajweedTakeDecoder {
   }
 
   /// Formats [TajweedDecoded.tokens] into continuous word-grouped phonetic text:
-  /// word bar `|` becomes a single space `' '` and phonemes within a word are joined directly.
-  static String formatDecodedText(List<TajweedToken> tokens) {
+  /// word bar `|` (or [wordBarId]) becomes a single space `' '` and phonemes
+  /// within a word are joined directly.
+  static String formatDecodedText(
+    List<TajweedToken> tokens, {
+    int? wordBarId,
+  }) {
     final buf = StringBuffer();
     for (final token in tokens) {
       final String tok = token.name;
-      if (tok == '|') {
+      if ((wordBarId != null && token.id == wordBarId) || tok == '|') {
         if (buf.isNotEmpty && !buf.toString().endsWith(' ')) {
           buf.write(' ');
         }
@@ -348,7 +300,7 @@ class TajweedTakeDecoder {
   }
 
   /// Extracts `P(burst) = mean of attr_qalqalah[:,1] + attr_qalqalah[:,2]` over
-  /// the 12 frames (`240 ms`) `[e+2, e+14)` following the token's end `e`.
+  /// the `240 ms` window `[e+2, e+14)` (at 20 ms/frame) following the token's end `e`.
   static double extractTokenQalqalahScore({
     required int tokenIndex,
     required List<TajweedToken> tokens,
@@ -356,27 +308,32 @@ class TajweedTakeDecoder {
     required int frameMs,
     required int baseFrameMs,
   }) {
+    if (frameMs <= 0 || baseFrameMs <= 0) {
+      throw QuranTarteelException(
+        QuranTarteelErrorCode.missingAcousticHead,
+        'Invalid frameMs ($frameMs) or baseFrameMs ($baseFrameMs)',
+      );
+    }
     if (tokenIndex < 0 || tokenIndex >= tokens.length || frameProbs.isEmpty) {
       return 0.0;
     }
-    final int safeFrameMs = max(1, frameMs);
-    final int safeBaseMs = max(safeFrameMs, baseFrameMs);
     final TajweedToken token = tokens[tokenIndex];
-    final int endFrame = (token.lastMs + safeBaseMs) ~/ safeFrameMs;
+    final int endFrame = (token.lastMs + baseFrameMs) ~/ frameMs;
 
     int nextStartFrame = frameProbs.length;
     for (int j = tokenIndex + 1; j < tokens.length; j++) {
       if (PhoneticSymbols.isControlToken(tokens[j].name)) continue;
-      nextStartFrame = tokens[j].firstMs ~/ safeFrameMs;
+      nextStartFrame = tokens[j].firstMs ~/ frameMs;
       break;
     }
 
-    const int windowFrames = 12;
+    const int qalqalahWindowMs = 240;
+    final int windowFrames = max(1, qalqalahWindowMs ~/ frameMs);
     final int winStartMin = endFrame + 2;
     if (winStartMin >= frameProbs.length) return 0.0;
 
     final int winStartMax =
-        max(winStartMin, min(nextStartFrame, endFrame + 14));
+        max(winStartMin, min(nextStartFrame, endFrame + 2 + windowFrames));
     final int lastValidStart =
         min(winStartMax, max(winStartMin, frameProbs.length - windowFrames));
 
@@ -405,12 +362,17 @@ class TajweedTakeDecoder {
     double minKeepProb = defaultMinKeepProb,
     required int frameMs,
   }) {
+    if (frameMs <= 0) {
+      throw QuranTarteelException(
+        QuranTarteelErrorCode.missingAcousticHead,
+        'Invalid frameMs ($frameMs)',
+      );
+    }
     if (frames.isEmpty) return const {};
     final Map<int, double> result = <int, double>{};
-    final int safeFrameMs = max(1, frameMs);
-    final int fStart = max(0, token.firstMs ~/ safeFrameMs);
+    final int fStart = max(0, token.firstMs ~/ frameMs);
     final int fEnd =
-        min(frames.length - 1, max(fStart, token.lastMs ~/ safeFrameMs));
+        min(frames.length - 1, max(fStart, token.lastMs ~/ frameMs));
 
     for (int f = fStart; f <= fEnd; f++) {
       final frame = frames[f];

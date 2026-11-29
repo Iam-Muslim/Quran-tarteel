@@ -10,7 +10,7 @@ This example demonstrates real-time Quran recitation tracking, deterministic Taj
 
 ## Setup
 
-1. Ensure you have your phonetic reference dataset `expected_tj3.zfx` placed in `example/assets/model/expected_tj3.zfx` and listed under `flutter.assets` in `example/pubspec.yaml`.
+1. Ensure you have your phonetic reference dataset `words_phonemes.json` placed in `example/assets/model/words_phonemes.json` and listed under `flutter.assets` in `example/pubspec.yaml`.
 2. Fetch dependencies and run with your free QuranLab API key (from [sdk.quranlab.ai](https://sdk.quranlab.ai)):
 
 ```bash

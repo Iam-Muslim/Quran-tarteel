@@ -1,8 +1,8 @@
 # Tajweed Rules, Acoustic Timing & Grading Guide
 
-## 1. Rule Taxonomy (`expected_tj3.zfx` Single Source of Truth)
+## 1. Rule Taxonomy (`words_phonemes.json` Single Source of Truth)
 
-Tajweed sites are read exclusively from `expected_tj3.zfx` (`WordTajweedRule` and per-character `charRuleClasses` in `QuranVerse` / `ContinuousQuranWord`). Nothing is hardcoded by phoneme letter in Dart.
+Tajweed sites are read exclusively from `words_phonemes.json` (`WordTajweedRule` and per-character `charRuleClasses` in `QuranVerse` / `ContinuousQuranWord`). Nothing is hardcoded by phoneme letter in Dart.
 
 | `ruleId` | `TajweedRuleType` | Model / Description | Canonical `goldenLen` |
 | :---: | :--- | :--- | :---: |

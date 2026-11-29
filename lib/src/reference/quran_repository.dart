@@ -1,141 +1,100 @@
 // lib/src/reference/quran_repository.dart
-// Strict in-memory Surah/Ayah reference cache decoded directly from expected_tj3.zfx.
-
-import 'dart:typed_data';
+// Strict in-memory Surah/Ayah reference cache decoded directly from `words_phonemes.json`.
 
 import '../core_types.dart';
-import 'zfx_loader.dart';
+import 'words_phonemes_loader.dart';
 
 /// Strict in-memory cache of Surah/Ayah phonetic words and Tajweed rules decoded
-/// directly from `expected_tj3.zfx` bytes and [PhonemeVocabulary].
+/// directly from `words_phonemes.json`.
 class QuranRepository {
-  TajweedFormerReferenceReader? _reference;
-  PhonemeVocabulary? _vocabulary;
+  List<List<QuranVerse>>? _surahs;
 
-  final Map<int, List<QuranVerse>> _surahCache = {};
   final Map<int, List<ContinuousQuranWord>> _surahWordsCache = {};
   final Map<int, Map<int, int>> _ayahStartWordIndexCache = {};
 
   QuranRepository();
 
-  /// Constructs a repository and immediately loads [bytes] with [vocabulary].
-  factory QuranRepository.fromZfxBytes(
-    Uint8List bytes, {
-    required PhonemeVocabulary vocabulary,
-    String? expectedTokensSha256,
-  }) {
+  /// Constructs a repository and immediately loads [jsonString].
+  factory QuranRepository.fromJsonString(String jsonString) {
     final repo = QuranRepository();
-    repo.loadBytes(
-      bytes,
-      vocabulary: vocabulary,
-      expectedTokensSha256: expectedTokensSha256,
-    );
+    repo.loadJsonString(jsonString);
     return repo;
   }
 
-  /// Whether `expected_tj3.zfx` reference data has been loaded.
-  bool get isLoaded => _reference != null;
+  /// Constructs a repository and immediately loads an already-decoded [jsonMap].
+  factory QuranRepository.fromJsonMap(Map<dynamic, dynamic> jsonMap) {
+    final repo = QuranRepository();
+    repo.loadJsonMap(jsonMap);
+    return repo;
+  }
 
-  /// Active token vocabulary paired with the loaded reference data.
-  PhonemeVocabulary? get vocabulary => _vocabulary;
+  /// Whether `words_phonemes.json` reference data has been loaded.
+  bool get isLoaded => _surahs != null;
 
-  /// Direct reader for the loaded `expected_tj3.zfx` binary.
-  /// Throws [QuranTarteelException] with [QuranTarteelErrorCode.uninitialized] before load.
-  TajweedFormerReferenceReader get reference {
-    final ref = _reference;
-    if (ref == null) {
+  List<List<QuranVerse>> get _loadedSurahs {
+    final surahs = _surahs;
+    if (surahs == null) {
       throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
     }
-    return ref;
+    return surahs;
   }
 
   /// Total number of Surahs present in the loaded dataset.
-  int get surahCount => reference.surahs;
+  int get surahCount => _loadedSurahs.length;
 
-  /// Loads `expected_tj3.zfx` directly from [bytes] and [vocabulary].
+  /// Loads reference data directly from a `words_phonemes.json` JSON string.
   ///
   /// Throws [StateError] if already loaded unless [forceReload] is `true`.
-  /// When [expectedTokensSha256] is provided, throws [QuranTarteelException]
-  /// (`invalidReferenceData`) if the dataset's header SHA-256 does not match.
-  void loadBytes(
-    Uint8List bytes, {
-    required PhonemeVocabulary vocabulary,
-    String? expectedTokensSha256,
+  /// Throws [QuranTarteelException] (`invalidReferenceData`) if malformed.
+  void loadJsonString(
+    String jsonString, {
     bool forceReload = false,
   }) {
-    if (_reference != null && !forceReload) {
+    if (_surahs != null && !forceReload) {
       throw StateError(
         'QuranRepository is already loaded. Pass forceReload: true to replace.',
       );
     }
-
-    final reader = TajweedFormerReferenceReader.fromBytes(
-      bytes,
-      tokens: vocabulary,
-    );
-
-    if (expectedTokensSha256 != null &&
-        !reader.matchesTokensSha256(expectedTokensSha256)) {
-      throw QuranTarteelException(
-        QuranTarteelErrorCode.invalidReferenceData,
-        'tokens_sha256 mismatch: expected $expectedTokensSha256, '
-        'found ${reader.tokensSha256Hex}',
-      );
-    }
-
-    _surahCache.clear();
-    _surahWordsCache.clear();
-    _ayahStartWordIndexCache.clear();
-    _vocabulary = vocabulary;
-    _reference = reader;
+    final parsed = WordsPhonemesLoader.parseJsonString(jsonString);
+    _setLoadedSurahs(parsed);
   }
 
-  void _ensureSurahParsed(int surah) {
-    final ref = reference;
-    RangeError.checkValueInInterval(surah, 1, ref.surahs, 'surah');
-    if (_surahCache.containsKey(surah)) return;
-
-    final int totalAyahs = ref.ayahCount(surah);
-    final List<QuranVerse> verses = [];
-
-    for (int ayah = 1; ayah <= totalAyahs; ayah++) {
-      final ayahUnits = ref.getAyahUnits(surah, ayah);
-      final composed = ReferenceComposer.compose(ayahUnits, reader: ref);
-      final phonemeWords = composed.map((w) => w.phoneme).toList();
-      final wordRules = composed.map((w) => w.rules).toList();
-      final wordCharClasses =
-          composed.map((w) => w.charRuleClasses).toList();
-      final wordForms = composed.map((w) => w.alternateForms).toList();
-
-      verses.add(
-        QuranVerse(
-          surah: surah,
-          ayah: ayah,
-          textPhoneme: phonemeWords.join(''),
-          phonemeWords: phonemeWords,
-          wordRules: wordRules,
-          wordCharClasses: wordCharClasses,
-          wordForms: wordForms,
-        ),
+  /// Loads reference data directly from an already-decoded `"$surah:$ayah"` map.
+  ///
+  /// Throws [StateError] if already loaded unless [forceReload] is `true`.
+  /// Throws [QuranTarteelException] (`invalidReferenceData`) if malformed.
+  void loadJsonMap(
+    Map<dynamic, dynamic> jsonMap, {
+    bool forceReload = false,
+  }) {
+    if (_surahs != null && !forceReload) {
+      throw StateError(
+        'QuranRepository is already loaded. Pass forceReload: true to replace.',
       );
     }
+    final parsed = WordsPhonemesLoader.parseJsonMap(jsonMap);
+    _setLoadedSurahs(parsed);
+  }
 
-    _surahCache[surah] = verses;
+  void _setLoadedSurahs(List<List<QuranVerse>> parsed) {
+    _surahWordsCache.clear();
+    _ayahStartWordIndexCache.clear();
+    _surahs = parsed;
   }
 
   /// Returns all composed verses for 1-based [surah].
   List<QuranVerse> getSurah(int surah) {
-    _ensureSurahParsed(surah);
-    return _surahCache[surah]!;
+    final surahs = _loadedSurahs;
+    RangeError.checkValueInInterval(surah, 1, surahs.length, 'surah');
+    return surahs[surah - 1];
   }
 
   /// Returns the flattened continuous word sequence across 1-based [surah].
   List<ContinuousQuranWord> getSurahWords(int surah) {
-    _ensureSurahParsed(surah);
+    final verses = getSurah(surah);
     final cached = _surahWordsCache[surah];
     if (cached != null) return cached;
 
-    final verses = _surahCache[surah]!;
     final List<ContinuousQuranWord> words = [];
     final Map<int, int> ayahStartMap = {};
     int globalIdx = 0;

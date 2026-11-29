@@ -1,5 +1,5 @@
 // lib/quran_tarteel.dart
-// Direct bridge between quranlab_tajweedformer SDK 4.0 and pure-Dart Quran scoring/search.
+// Direct bridge between quranlab_tajweedformer SDK 4.1+ and pure-Dart Quran scoring/search.
 
 import 'dart:async';
 
@@ -12,12 +12,7 @@ export 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 export 'scoring.dart';
 export 'src/audio_processor.dart' show AudioProcessor, Pcm16StreamNormalizer;
 export 'src/sdk_bridge.dart';
-
-/// Callback invoked when a bound [TajweedSession] emits a stream error.
-typedef TajweedSessionErrorCallback = void Function(
-  Object error,
-  StackTrace stackTrace,
-);
+export 'src/sdk_runner.dart' show TajweedSdkRunner;
 
 /// Lightweight binder connecting an open [TajweedSession] directly to [QuranScorer]
 /// without owning `TajweedClient`, `TajweedModel`, or hiding SDK errors.

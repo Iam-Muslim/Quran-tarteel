@@ -3,7 +3,7 @@ import 'dart:async';
 
 import '../config.dart';
 import '../core_types.dart';
-import '../reference/zfx_loader.dart';
+import '../reference/words_phonemes_loader.dart';
 import '../tajweed/tajweed_types.dart';
 import 'worker_transport_io.dart'
     if (dart.library.js_interop) 'worker_transport_web.dart';

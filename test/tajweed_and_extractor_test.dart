@@ -256,5 +256,173 @@ void main() {
       );
       expect(headsNoLogProbs['log_probs'], isNull);
     });
+
+    test('rejects invalid frameMs/baseFrameMs instead of clamping', () {
+      const tokens = [
+        TajweedToken(
+          id: 2,
+          name: 'ق',
+          firstMs: 0,
+          peakMs: 0,
+          lastMs: 40,
+          confidence: 0.9,
+        ),
+      ];
+      expect(
+        () => TajweedTakeDecoder.extractTokenQalqalahScore(
+          tokenIndex: 0,
+          tokens: tokens,
+          frameProbs: const [0.5, 0.5],
+          frameMs: 0,
+          baseFrameMs: 40,
+        ),
+        throwsA(
+          isA<QuranTarteelException>().having(
+            (e) => e.code,
+            'code',
+            QuranTarteelErrorCode.missingAcousticHead,
+          ),
+        ),
+      );
+      expect(
+        () => TajweedTakeDecoder.extractTokenAltProbs(
+          token: tokens.first,
+          frames: const [],
+          vocabNames: const ['<blk>', '|', 'ق'],
+          blankId: 0,
+          frameMs: 0,
+        ),
+        throwsA(
+          isA<QuranTarteelException>().having(
+            (e) => e.code,
+            'code',
+            QuranTarteelErrorCode.missingAcousticHead,
+          ),
+        ),
+      );
+      expect(
+        TajweedTakeDecoder.formatDecodedText(
+          const [
+            TajweedToken(
+              id: 2,
+              name: 'ق',
+              firstMs: 0,
+              peakMs: 0,
+              lastMs: 40,
+              confidence: 0.9,
+            ),
+            TajweedToken(
+              id: 7,
+              name: '<sep>',
+              firstMs: 40,
+              peakMs: 40,
+              lastMs: 40,
+              confidence: 1.0,
+            ),
+            TajweedToken(
+              id: 3,
+              name: 'ل',
+              firstMs: 80,
+              peakMs: 80,
+              lastMs: 120,
+              confidence: 0.9,
+            ),
+          ],
+          wordBarId: 7,
+        ),
+        'ق ل',
+      );
+    });
+  });
+
+  group('TajweedSdkRunner strict validation', () {
+    test('TajweedSdkRunner rejects empty key and invalid audio/silence args',
+        () {
+      expect(
+        () => TajweedSdkRunner(apiKey: '   '),
+        throwsA(
+          isA<TajweedError>().having(
+            (e) => e.code,
+            'code',
+            TajweedErrorCode.invalidArgument,
+          ),
+        ),
+      );
+      expect(
+        () => TajweedSdkRunner(apiKey: 'qlk_v1_test', sampleRate: 4000),
+        throwsA(
+          isA<TajweedError>().having(
+            (e) => e.code,
+            'code',
+            TajweedErrorCode.invalidArgument,
+          ),
+        ),
+      );
+      expect(
+        () => TajweedSdkRunner(apiKey: 'qlk_v1_test', topK: -1),
+        throwsA(
+          isA<TajweedError>().having(
+            (e) => e.code,
+            'code',
+            TajweedErrorCode.invalidArgument,
+          ),
+        ),
+      );
+      expect(
+        () => TajweedSdkRunner(apiKey: 'qlk_v1_test', endOnSilenceMs: 100),
+        throwsA(
+          isA<TajweedError>().having(
+            (e) => e.code,
+            'code',
+            TajweedErrorCode.invalidArgument,
+          ),
+        ),
+      );
+    });
+
+    test('TajweedSdkRunner throws uninitialized/disposed without guessing',
+        () async {
+      final runner = TajweedSdkRunner(
+        apiKey: 'qlk_v1_test',
+        clientOptions: const TajweedClientOptions(appId: 'com.example.app'),
+        includeTajweedHeads: true,
+      );
+      expect(runner.activeSessionHeads, TajweedTakeDecoder.activeHeads);
+      expect(runner.buildSessionOptions().heads, TajweedTakeDecoder.activeHeads);
+      expect(runner.validatedQalqalahTau, isNull);
+      expect(
+        runner.requireValidatedQalqalahTau,
+        throwsA(
+          isA<QuranTarteelException>().having(
+            (e) => e.code,
+            'code',
+            QuranTarteelErrorCode.uninitialized,
+          ),
+        ),
+      );
+      await expectLater(
+        runner.startListening(),
+        throwsA(
+          isA<QuranTarteelException>().having(
+            (e) => e.code,
+            'code',
+            QuranTarteelErrorCode.uninitialized,
+          ),
+        ),
+      );
+
+      await runner.dispose();
+      expect(runner.isDisposed, isTrue);
+      await expectLater(
+        runner.initialize(),
+        throwsA(
+          isA<QuranTarteelException>().having(
+            (e) => e.code,
+            'code',
+            QuranTarteelErrorCode.disposed,
+          ),
+        ),
+      );
+    });
   });
 }
