@@ -8,6 +8,10 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
+## 1.0.0
+
+* Elhamdule Allah The Greatest .
+
 ## 0.2.1
 
 * Maintenance release and package metadata update for pub.dev publishing.
