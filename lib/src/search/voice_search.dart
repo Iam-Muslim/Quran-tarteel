@@ -503,6 +503,7 @@ class VoiceSearchController {
       }
     }
 
+    final Stopwatch? sw = enableDebugLogs ? (Stopwatch()..start()) : null;
     final int searchLen = textToSearch.length;
     final double effectiveRatio = useAdaptiveErrorRatio
         ? _adaptiveErrorRatio(searchLen, baseRatio: errorRatio)
@@ -539,7 +540,11 @@ class VoiceSearchController {
     }
 
     if (rawMatches.isEmpty) {
-      _log(() => 'No match for query (len=$searchLen, ratio=$effectiveRatio)');
+      sw?.stop();
+      _log(
+        () => 'No match for query (len=$searchLen, ratio=$effectiveRatio, '
+            '${sw?.elapsedMilliseconds ?? 0}ms)',
+      );
       return null;
     }
 
@@ -611,10 +616,11 @@ class VoiceSearchController {
       }
     }
 
+    sw?.stop();
     _log(
       () => 'Matched ${candidates.length} ayahs; top=${candidates.first.surah}:'
           '${candidates.first.ayah} dist=${candidates.first.distance} '
-          'unique=$isUnique',
+          'unique=$isUnique (${sw?.elapsedMilliseconds ?? 0}ms)',
     );
 
     return VoiceSearchResult(

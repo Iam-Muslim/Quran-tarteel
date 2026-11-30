@@ -22,7 +22,6 @@ export 'src/core_types.dart'
     show
         QuranTarteelLogLevel,
         QuranTarteelLog,
-        QuranTarteelLogCallback,
         QuranTarteelErrorCode,
         QuranTarteelException,
         QuranCoordinate,
@@ -384,10 +383,20 @@ class QuranScorer {
   /// Updates alignment, speed, and Tajweed policies at runtime.
   void updateConfig(TrackerConfig newConfig) {
     _requireActive();
+    final bool enabledNow = newConfig.enableDebugLogs && !_config.enableDebugLogs;
     _config = newConfig;
     _transcriptNormalizer.config = newConfig;
     if (_isInitialized) {
       _isolate.updateConfig(newConfig);
+    }
+    if (enabledNow) {
+      _emitLog(
+        QuranTarteelLogLevel.info,
+        'Scorer',
+        () => 'Debug logging enabled (speed=${_config.recitationSpeed.name}, '
+            'strictness=${_config.matchingStrictness.name}, '
+            'autoReanchor=${_config.enableAutoReanchor})',
+      );
     }
   }
 

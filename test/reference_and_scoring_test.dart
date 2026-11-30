@@ -215,7 +215,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 60));
 
       expect(
-        logs.any((l) => l.tag == 'Sequencer' && l.message.contains('Debug logging enabled')),
+        logs.any((l) => l.tag == 'Scorer' && l.message.contains('Debug logging enabled')),
         isTrue,
       );
       expect(

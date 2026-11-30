@@ -16,8 +16,17 @@ class QuranTarteelLog {
   final QuranTarteelLogLevel level;
   final String tag;
   final String message;
+  final DateTime timestamp;
 
-  const QuranTarteelLog(this.level, this.tag, this.message);
+  QuranTarteelLog(
+    this.level,
+    this.tag,
+    this.message, {
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now();
+
+  static String _two(int n) => n.toString().padLeft(2, '0');
+  static String _three(int n) => n.toString().padLeft(3, '0');
 
   @override
   bool operator ==(Object other) =>
@@ -26,16 +35,20 @@ class QuranTarteelLog {
           runtimeType == other.runtimeType &&
           level == other.level &&
           tag == other.tag &&
-          message == other.message;
+          message == other.message &&
+          timestamp == other.timestamp;
 
   @override
-  int get hashCode => Object.hash(level, tag, message);
+  int get hashCode => Object.hash(level, tag, message, timestamp);
 
   @override
-  String toString() => '[${level.name.toUpperCase()}][$tag] $message';
+  String toString() {
+    final t = timestamp;
+    final ts =
+        '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}.${_three(t.millisecond)}';
+    return '[$ts][${level.name.toUpperCase()}][$tag] $message';
+  }
 }
-
-typedef QuranTarteelLogCallback = void Function(QuranTarteelLog entry);
 
 enum QuranTarteelErrorCode {
   uninitialized,

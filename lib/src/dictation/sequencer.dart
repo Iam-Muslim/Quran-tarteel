@@ -63,21 +63,11 @@ class DictationSequencer {
   }
 
   void updateConfig(TrackerConfig newConfig) {
-    final bool wasEnabled = config.enableDebugLogs;
     config = newConfig;
     _tajweedEngine = TajweedEngine(
       config: config.tajweed,
       recitationSpeed: config.recitationSpeed,
     );
-    if (config.enableDebugLogs && !wasEnabled) {
-      _log(
-        () =>
-            'Debug logging enabled (speed=${config.recitationSpeed.name}, '
-            'strictness=${config.matchingStrictness.name}, '
-            'autoReanchor=${config.enableAutoReanchor})',
-        level: QuranTarteelLogLevel.info,
-      );
-    }
   }
 
   void updateTajweedConfig(TajweedConfig newTajweedConfig) {
@@ -170,6 +160,7 @@ class DictationSequencer {
   }
 
   void syncStream(SyncStreamCommand cmd) {
+    final Stopwatch? sw = config.enableDebugLogs ? (Stopwatch()..start()) : null;
     _isFinal = cmd.isFinal;
     final int incomingEnd = cmd.baseCharOffset + cmd.asrText.length;
     if (cmd.isNewSegment ||
@@ -177,6 +168,7 @@ class DictationSequencer {
         incomingEnd < _trimmedOffset) {
       _clearSegmentStream();
       _activeSegmentId = cmd.segmentId;
+      _log(() => 'New segment (id=$_activeSegmentId)');
     }
 
     final int localSkip = max(0, _trimmedOffset - cmd.baseCharOffset);
@@ -195,6 +187,16 @@ class DictationSequencer {
     currentSegmentTokenStarts = cmd.tokenStarts ?? [];
     currentSegmentTokenEnds = cmd.tokenEnds ?? [];
     _processSequence();
+    if (sw != null) {
+      sw.stop();
+      if (sw.elapsedMilliseconds >= 5) {
+        _log(
+          () => 'Slow syncStream: ${sw.elapsedMilliseconds}ms '
+              '(asrLen=${cmd.asrText.length}, cursor=$targetWordCursor)',
+          level: QuranTarteelLogLevel.warning,
+        );
+      }
+    }
   }
 
   void _processSequence() {
@@ -326,7 +328,11 @@ class DictationSequencer {
         }
 
         for (int s = 0; s < skip; s++) {
-          _commitSkipped(targetWordCursor + s);
+          _commitSkipped(
+            targetWordCursor + s,
+            matchedWordIndex: w,
+            matchedAsr: result.cleanAsr,
+          );
         }
         _commitGreen(
           w,
@@ -532,10 +538,19 @@ class DictationSequencer {
 
     final double score = max(0.0, 1.0 - result.pathCost);
     _log(() {
+      final forms = _getWordForms(w);
+      final formsPart = forms.isEmpty ? '' : ' forms=[${forms.join(', ')}]';
+      final variantPart =
+          variantForm != null ? ' matchedForm="$variantForm"' : '';
+      final timePart = (startTs > 0 || endTs > 0)
+          ? ' t=${startTs.toStringAsFixed(2)}..${endTs.toStringAsFixed(2)}s'
+          : '';
       final base =
           'Matched word $w ($surah:$ayah:$wInAyah) '
-          'score=${score.toStringAsFixed(2)} '
-          'asr="${result.cleanAsr}" exp="$refText"';
+          'ref="$refText"$formsPart$variantPart '
+          'asr="${result.cleanAsr}" '
+          'cost=${result.pathCost.toStringAsFixed(2)} '
+          'score=${score.toStringAsFixed(2)}$timePart';
       if (!hasTajweedErrors) return base;
       final rules = tajweedErrors!
           .map((e) => e.expectedRule?.ruleType.name ?? e.speechErrorType.name)
@@ -560,7 +575,11 @@ class DictationSequencer {
     );
   }
 
-  void _commitSkipped(int w) {
+  void _commitSkipped(
+    int w, {
+    required int matchedWordIndex,
+    required String matchedAsr,
+  }) {
     if (committedRedWords.contains(w) || committedGreenWords.contains(w)) {
       return;
     }
@@ -572,7 +591,14 @@ class DictationSequencer {
     final int wInAyah = (w < wordsInAyah.length) ? wordsInAyah[w] : 0;
 
     _log(
-      () => 'Skipped word $w ($surah:$ayah:$wInAyah) exp="$refText"',
+      () {
+        final forms = _getWordForms(w);
+        final formsPart = forms.isEmpty ? '' : ' forms=[${forms.join(', ')}]';
+        final matchedRef = _getWordReference(matchedWordIndex);
+        return 'Skipped word $w ($surah:$ayah:$wInAyah) '
+            'ref="$refText"$formsPart -> lookahead matched word '
+            '$matchedWordIndex (ref="$matchedRef", asr="$matchedAsr")';
+      },
       level: QuranTarteelLogLevel.warning,
     );
 
@@ -596,6 +622,12 @@ class DictationSequencer {
         ],
       ),
     );
+  }
+
+  List<String> _getWordForms(int w) {
+    final forms = surahWordForms;
+    if (forms == null || w < 0 || w >= forms.length) return const [];
+    return forms[w];
   }
 
   String _getWordReference(int w) {
