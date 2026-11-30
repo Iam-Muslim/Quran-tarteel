@@ -1,6 +1,42 @@
 // lib/src/core_types.dart
 // Typed domain codes, compact 32-bit coordinates, phonetic predicates, and acoustic frames.
 
+enum QuranTarteelLogLevel {
+  debug,
+  info,
+  warning,
+  error,
+}
+
+/// Structured diagnostic log entry emitted when debug logging is enabled.
+///
+/// Listen via `QuranScorer.onLog` or `VoiceSearchController.onLog` and forward
+/// to `debugPrint`, `dart:developer`, or an in-app diagnostics buffer.
+class QuranTarteelLog {
+  final QuranTarteelLogLevel level;
+  final String tag;
+  final String message;
+
+  const QuranTarteelLog(this.level, this.tag, this.message);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is QuranTarteelLog &&
+          runtimeType == other.runtimeType &&
+          level == other.level &&
+          tag == other.tag &&
+          message == other.message;
+
+  @override
+  int get hashCode => Object.hash(level, tag, message);
+
+  @override
+  String toString() => '[${level.name.toUpperCase()}][$tag] $message';
+}
+
+typedef QuranTarteelLogCallback = void Function(QuranTarteelLog entry);
+
 enum QuranTarteelErrorCode {
   uninitialized,
   disposed,

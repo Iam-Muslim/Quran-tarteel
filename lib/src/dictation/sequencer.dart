@@ -53,12 +53,31 @@ class DictationSequencer {
 
   DictationSequencer(this.onEvent);
 
+  void _log(
+    String Function() build, {
+    QuranTarteelLogLevel level = QuranTarteelLogLevel.debug,
+    String tag = 'Sequencer',
+  }) {
+    if (!config.enableDebugLogs) return;
+    onEvent(DebugLogEvent(QuranTarteelLog(level, tag, build())));
+  }
+
   void updateConfig(TrackerConfig newConfig) {
+    final bool wasEnabled = config.enableDebugLogs;
     config = newConfig;
     _tajweedEngine = TajweedEngine(
       config: config.tajweed,
       recitationSpeed: config.recitationSpeed,
     );
+    if (config.enableDebugLogs && !wasEnabled) {
+      _log(
+        () =>
+            'Debug logging enabled (speed=${config.recitationSpeed.name}, '
+            'strictness=${config.matchingStrictness.name}, '
+            'autoReanchor=${config.enableAutoReanchor})',
+        level: QuranTarteelLogLevel.info,
+      );
+    }
   }
 
   void updateTajweedConfig(TajweedConfig newTajweedConfig) {
@@ -131,6 +150,12 @@ class DictationSequencer {
     _clearSegmentStream();
 
     targetWordCursor = cmd.startGlobalWord.clamp(0, _wordCount);
+    _log(
+      () =>
+          'Surah $currentSurahNumber loaded ($_wordCount words, '
+          'cursor=$targetWordCursor, tajweed=$isTajweed)',
+      level: QuranTarteelLogLevel.info,
+    );
   }
 
   void jumpToWord(JumpToWordCommand cmd) {
@@ -138,6 +163,10 @@ class DictationSequencer {
     _clearSegmentStream();
     committedGreenWords.removeWhere((w) => w >= targetWordCursor);
     committedRedWords.removeWhere((w) => w >= targetWordCursor);
+    _log(
+      () => 'Jumped to word $targetWordCursor',
+      level: QuranTarteelLogLevel.info,
+    );
   }
 
   void syncStream(SyncStreamCommand cmd) {
@@ -170,28 +199,38 @@ class DictationSequencer {
 
   void _processSequence() {
     final int wordCount = _wordCount;
-    final double skipThreshold =
-        min(config.defaultMaxPathCost, config.policy.skipMaxPathCost);
+    final double skipThreshold = min(
+      config.defaultMaxPathCost,
+      config.policy.skipMaxPathCost,
+    );
 
     while (asrCharAnchor < currentSegmentAsrText.length &&
         targetWordCursor < wordCount) {
       final unconsumed = currentSegmentAsrText.substring(asrCharAnchor);
       final int tsStart = min(asrCharAnchor, currentSegmentTimestamps.length);
       final unconsumedTs = currentSegmentTimestamps.sublist(tsStart);
-      final int naStart =
-          min(asrCharAnchor, currentSegmentNeuralAcoustics.length);
-      final unconsumedAcoustics =
-          currentSegmentNeuralAcoustics.sublist(naStart);
-      final int tiStart =
-          min(asrCharAnchor, currentSegmentCharTokenIndices.length);
-      final unconsumedTokenIndices =
-          currentSegmentCharTokenIndices.sublist(tiStart);
+      final int naStart = min(
+        asrCharAnchor,
+        currentSegmentNeuralAcoustics.length,
+      );
+      final unconsumedAcoustics = currentSegmentNeuralAcoustics.sublist(
+        naStart,
+      );
+      final int tiStart = min(
+        asrCharAnchor,
+        currentSegmentCharTokenIndices.length,
+      );
+      final unconsumedTokenIndices = currentSegmentCharTokenIndices.sublist(
+        tiStart,
+      );
 
       bool matched = false;
 
-      for (int skip = 0;
-          skip <= config.maxSkipWords && targetWordCursor + skip < wordCount;
-          skip++) {
+      for (
+        int skip = 0;
+        skip <= config.maxSkipWords && targetWordCursor + skip < wordCount;
+        skip++
+      ) {
         final int w = targetWordCursor + skip;
         final int refStart = wordBoundaries[w];
         final int refEnd = (w + 1 < wordBoundaries.length)
@@ -225,8 +264,7 @@ class DictationSequencer {
               trace: result.trace,
               refPhonemes: matchInfo.variantForm ?? fullPhonemes,
               refEnd: matchInfo.variantForm?.length ?? refEnd,
-              charRuleClasses:
-                  matchInfo.variantClasses ?? surahCharRuleClasses,
+              charRuleClasses: matchInfo.variantClasses ?? surahCharRuleClasses,
               wordRules: (surahWordRules != null && w < surahWordRules!.length)
                   ? surahWordRules![w]
                   : const [],
@@ -237,13 +275,16 @@ class DictationSequencer {
               segmentCharTokenIndices: currentSegmentCharTokenIndices,
               segmentTokenStarts: currentSegmentTokenStarts,
               segmentTokenEnds: currentSegmentTokenEnds,
-              checkFrontier: result.tokensConsumed >= unconsumed.length &&
+              checkFrontier:
+                  result.tokensConsumed >= unconsumed.length &&
                   !matchInfo.frontierIsNonCanonicalVariant,
             )) {
+          _log(() => 'Holding word $w at live frontier');
           break;
         }
 
-        final bool isLastInAyah = (w + 1 >= wordCount) ||
+        final bool isLastInAyah =
+            (w + 1 >= wordCount) ||
             (ayahs.isNotEmpty &&
                 w + 1 < ayahs.length &&
                 ayahs[w] > 0 &&
@@ -332,6 +373,11 @@ class DictationSequencer {
         min(trim, currentSegmentCharTokenIndices.length),
       );
       asrCharAnchor = _slidingWindowCushion;
+      _log(
+        () =>
+            'Trimmed $trim chars (offset=$_trimmedOffset, '
+            'anchor=$asrCharAnchor)',
+      );
       onEvent(
         BufferTrimmedEvent(
           segmentEpoch: _activeSegmentId,
@@ -366,7 +412,15 @@ class DictationSequencer {
       config: config,
     );
 
-    if (result == null) return;
+    if (result == null) {
+      _log(
+        () =>
+            'Auto-reanchor found no unambiguous forward match at '
+            'cursor=$targetWordCursor (unconsumed=$unconsumedLen)',
+        tag: 'Reanchor',
+      );
+      return;
+    }
 
     final int oldCursor = targetWordCursor;
     asrCharAnchor += result.probeOffset;
@@ -375,11 +429,21 @@ class DictationSequencer {
     committedRedWords.removeWhere((w) => w >= targetWordCursor);
 
     final int surah = currentSurahNumber;
-    final int ayah =
-        (result.wordIndex < ayahs.length) ? ayahs[result.wordIndex] : 0;
+    final int ayah = (result.wordIndex < ayahs.length)
+        ? ayahs[result.wordIndex]
+        : 0;
     final int wInAyah = (result.wordIndex < wordsInAyah.length)
         ? wordsInAyah[result.wordIndex]
         : 0;
+
+    _log(
+      () =>
+          'Auto-reanchored $oldCursor -> ${result.wordIndex} '
+          '($surah:$ayah:$wInAyah, dist=${result.dist}, '
+          'offset=${result.probeOffset})',
+      level: QuranTarteelLogLevel.info,
+      tag: 'Reanchor',
+    );
 
     onEvent(
       AutoReanchorEvent(
@@ -414,17 +478,19 @@ class DictationSequencer {
         result.trace.isNotEmpty) {
       final List<WordTajweedRule> expectedWordRules =
           (surahWordRules != null && w < surahWordRules!.length)
-              ? surahWordRules![w]
-              : const [];
+          ? surahWordRules![w]
+          : const [];
 
-      final List<int>? wordCharClasses =
-          variantForm != null ? variantClasses : surahCharRuleClasses;
+      final List<int>? wordCharClasses = variantForm != null
+          ? variantClasses
+          : surahCharRuleClasses;
 
       final errors = _tajweedEngine.evaluateWordAlignments(
         alignments: result.trace,
         fullPhonemes: variantForm ?? fullPhonemes,
-        wordBoundaries:
-            variantForm != null ? [0, variantForm.length] : wordBoundaries,
+        wordBoundaries: variantForm != null
+            ? [0, variantForm.length]
+            : wordBoundaries,
         currentAsrText: slicedAsr,
         trackingTimestamps: slicedTs,
         trackingAcoustics: slicedAcoustics,
@@ -448,7 +514,8 @@ class DictationSequencer {
     final int ayah = (w < ayahs.length) ? ayahs[w] : 0;
     final int wInAyah = (w < wordsInAyah.length) ? wordsInAyah[w] : 0;
 
-    final bool hasTajweedErrors = isTajweed &&
+    final bool hasTajweedErrors =
+        isTajweed &&
         config.tajweed.isAnyCheckEnabled &&
         tajweedErrors != null &&
         tajweedErrors.isNotEmpty;
@@ -456,10 +523,25 @@ class DictationSequencer {
         ? WordEvaluationVerdict.tajweedWarning
         : WordEvaluationVerdict.correct;
 
-    final double startTs =
-        result.timestamps.isNotEmpty ? result.timestamps.first : 0.0;
-    final double endTs =
-        result.timestamps.isNotEmpty ? result.timestamps.last : 0.0;
+    final double startTs = result.timestamps.isNotEmpty
+        ? result.timestamps.first
+        : 0.0;
+    final double endTs = result.timestamps.isNotEmpty
+        ? result.timestamps.last
+        : 0.0;
+
+    final double score = max(0.0, 1.0 - result.pathCost);
+    _log(() {
+      final base =
+          'Matched word $w ($surah:$ayah:$wInAyah) '
+          'score=${score.toStringAsFixed(2)} '
+          'asr="${result.cleanAsr}" exp="$refText"';
+      if (!hasTajweedErrors) return base;
+      final rules = tajweedErrors!
+          .map((e) => e.expectedRule?.ruleType.name ?? e.speechErrorType.name)
+          .join(',');
+      return '$base tajweed=[$rules]';
+    });
 
     onEvent(
       WordMatchedEvent(
@@ -468,7 +550,7 @@ class DictationSequencer {
         ayah: ayah,
         wordInAyah: wInAyah,
         verdict: verdict,
-        score: max(0.0, 1.0 - result.pathCost),
+        score: score,
         cleanAsr: result.cleanAsr,
         expectedPhonemes: refText,
         tajweedErrors: tajweedErrors,
@@ -488,6 +570,11 @@ class DictationSequencer {
     final int surah = currentSurahNumber;
     final int ayah = (w < ayahs.length) ? ayahs[w] : 0;
     final int wInAyah = (w < wordsInAyah.length) ? wordsInAyah[w] : 0;
+
+    _log(
+      () => 'Skipped word $w ($surah:$ayah:$wInAyah) exp="$refText"',
+      level: QuranTarteelLogLevel.warning,
+    );
 
     onEvent(
       WordMatchedEvent(

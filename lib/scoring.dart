@@ -20,6 +20,9 @@ export 'src/config.dart'
         TrackerConfig;
 export 'src/core_types.dart'
     show
+        QuranTarteelLogLevel,
+        QuranTarteelLog,
+        QuranTarteelLogCallback,
         QuranTarteelErrorCode,
         QuranTarteelException,
         QuranCoordinate,
@@ -76,11 +79,14 @@ class QuranScorer {
   StreamSubscription<WordMatchedEvent>? _wordSub;
   StreamSubscription<AutoReanchorEvent>? _reanchorSub;
   StreamSubscription<BufferTrimmedEvent>? _trimSub;
+  StreamSubscription<QuranTarteelLog>? _logSub;
 
   final StreamController<WordMatchedEvent> _wordEventController =
       StreamController<WordMatchedEvent>.broadcast();
   final StreamController<AutoReanchorEvent> _autoReanchorController =
       StreamController<AutoReanchorEvent>.broadcast();
+  final StreamController<QuranTarteelLog> _logController =
+      StreamController<QuranTarteelLog>.broadcast();
 
   /// Broadcast stream of word-level verdicts (`correct`, `tajweedWarning`, `skipped`).
   Stream<WordMatchedEvent> get onWordEvaluated => _wordEventController.stream;
@@ -88,6 +94,10 @@ class QuranScorer {
   /// Broadcast stream of unambiguous forward auto-reanchor jump events.
   Stream<AutoReanchorEvent> get onAutoReanchored =>
       _autoReanchorController.stream;
+
+  /// Broadcast stream of opt-in diagnostic logs emitted when
+  /// `config.enableDebugLogs` is `true`.
+  Stream<QuranTarteelLog> get onLog => _logController.stream;
 
   TrackerConfig get config => _config;
   TajweedConfig get tajweedConfig => _config.tajweed;
@@ -122,8 +132,6 @@ class QuranScorer {
     }
 
     await _isolate.start();
-    _isolate.updateConfig(_config);
-    _isolate.setTajweedMode(_isTajweed);
 
     _wordSub = _isolate.wordStream.listen(
       _wordEventController.add,
@@ -139,8 +147,32 @@ class QuranScorer {
         _confirmedTrimCharOffset = event.trimmedCharOffset;
       }
     });
+    _logSub = _isolate.logStream.listen(
+      _logController.add,
+      onError: _logController.addError,
+    );
+
+    _isolate.updateConfig(_config);
+    _isolate.setTajweedMode(_isTajweed);
 
     _isInitialized = true;
+    _emitLog(
+      QuranTarteelLogLevel.info,
+      'Scorer',
+      () => 'Initialized (tajweed=$_isTajweed, '
+          'speed=${_config.recitationSpeed.name}, '
+          'strictness=${_config.matchingStrictness.name}, '
+          'autoReanchor=${_config.enableAutoReanchor})',
+    );
+  }
+
+  void _emitLog(
+    QuranTarteelLogLevel level,
+    String tag,
+    String Function() build,
+  ) {
+    if (!_config.enableDebugLogs || _logController.isClosed) return;
+    _logController.add(QuranTarteelLog(level, tag, build()));
   }
 
   /// Targets [surah] and optionally seeks to [ayah] / 0-based [wordIndex].
@@ -263,6 +295,12 @@ class QuranScorer {
       _transcriptNormalizer.reset();
       if (epochChanged && !_pendingNewSegment) {
         _currentSegmentId++;
+        _emitLog(
+          QuranTarteelLogLevel.debug,
+          'Scorer',
+          () => 'Stream epoch changed ($_lastStreamEpoch -> '
+              '${result.streamEpoch}), starting new segment',
+        );
       }
       _confirmedTrimCharOffset = 0;
     }
@@ -384,6 +422,8 @@ class QuranScorer {
     _reanchorSub = null;
     _trimSub?.cancel();
     _trimSub = null;
+    _logSub?.cancel();
+    _logSub = null;
 
     _isolate.stop();
 
@@ -392,6 +432,9 @@ class QuranScorer {
     }
     if (!_autoReanchorController.isClosed) {
       _autoReanchorController.close();
+    }
+    if (!_logController.isClosed) {
+      _logController.close();
     }
   }
 }

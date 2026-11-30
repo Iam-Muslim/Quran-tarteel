@@ -178,5 +178,64 @@ void main() {
         throwsDisposed(),
       );
     });
+
+    test('emits diagnostic logs only when enableDebugLogs is true', () async {
+      final repo = QuranRepository.fromJsonString(_syntheticJson);
+      final scorer = QuranScorer(
+        repository: repo,
+        isTajweed: false,
+      );
+      final logs = <QuranTarteelLog>[];
+      final sub = scorer.onLog.listen(logs.add);
+
+      await scorer.initialize();
+      scorer.setTargetSurah(1);
+      scorer.feedTranscript(
+        const TranscriptionResult(
+          text: 'بiس',
+          isFinal: true,
+          tokens: ['ب', 'i', 'س'],
+          timestamps: [0.10, 0.16, 0.24],
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(logs, isEmpty);
+
+      // Enable at runtime (mirrors user toggling debug logs in app settings).
+      scorer.updateConfig(scorer.config.copyWith(enableDebugLogs: true));
+      scorer.jumpToWord(0);
+      scorer.feedTranscript(
+        const TranscriptionResult(
+          text: 'بiس مaa',
+          isFinal: true,
+          tokens: ['ب', 'i', 'س', '|', 'م', 'a', 'a'],
+          timestamps: [0.10, 0.16, 0.24, 0.28, 0.36, 0.42, 0.48],
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(
+        logs.any((l) => l.tag == 'Sequencer' && l.message.contains('Debug logging enabled')),
+        isTrue,
+      );
+      expect(
+        logs.any((l) => l.tag == 'Sequencer' && l.message.contains('Jumped to word 0')),
+        isTrue,
+      );
+      expect(
+        logs.any((l) => l.tag == 'Sequencer' && l.message.contains('Matched word 0')),
+        isTrue,
+      );
+
+      // Disable again at runtime -> no new logs emitted.
+      final int countBeforeDisable = logs.length;
+      scorer.updateConfig(scorer.config.copyWith(enableDebugLogs: false));
+      scorer.jumpToWord(1);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(logs.length, countBeforeDisable);
+
+      await sub.cancel();
+      scorer.dispose();
+    });
   });
 }

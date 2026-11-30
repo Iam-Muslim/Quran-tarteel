@@ -332,6 +332,7 @@ class TrackerConfig {
   final int reanchorStallThreshold;
   final ReanchorPolicy reanchor;
   final TajweedConfig tajweed;
+  final bool enableDebugLogs;
 
   const TrackerConfig({
     this.recitationSpeed = RecitationSpeed.normal,
@@ -341,6 +342,7 @@ class TrackerConfig {
     this.reanchorStallThreshold = defaultReanchorStallThreshold,
     this.reanchor = const ReanchorPolicy(),
     this.tajweed = const TajweedConfig(),
+    this.enableDebugLogs = false,
   }) : _policy = policy;
 
   MatchingPolicy get policy =>
@@ -353,6 +355,7 @@ class TrackerConfig {
     int reanchorStallThreshold = defaultReanchorStallThreshold,
     ReanchorPolicy reanchor = const ReanchorPolicy(),
     TajweedConfig tajweed = const TajweedConfig(),
+    bool enableDebugLogs = false,
   }) =>
       TrackerConfig(
         recitationSpeed: speed,
@@ -362,6 +365,7 @@ class TrackerConfig {
         reanchorStallThreshold: reanchorStallThreshold,
         reanchor: reanchor,
         tajweed: tajweed,
+        enableDebugLogs: enableDebugLogs,
       );
 
   factory TrackerConfig.fast({
@@ -370,6 +374,7 @@ class TrackerConfig {
     int reanchorStallThreshold = defaultReanchorStallThreshold,
     ReanchorPolicy reanchor = const ReanchorPolicy(),
     TajweedConfig tajweed = const TajweedConfig(),
+    bool enableDebugLogs = false,
   }) =>
       TrackerConfig(
         recitationSpeed: RecitationSpeed.fast,
@@ -379,6 +384,7 @@ class TrackerConfig {
         reanchorStallThreshold: reanchorStallThreshold,
         reanchor: reanchor,
         tajweed: tajweed,
+        enableDebugLogs: enableDebugLogs,
       );
 
   factory TrackerConfig.easy({
@@ -388,6 +394,7 @@ class TrackerConfig {
     int reanchorStallThreshold = defaultReanchorStallThreshold,
     ReanchorPolicy reanchor = const ReanchorPolicy(),
     TajweedConfig tajweed = const TajweedConfig(),
+    bool enableDebugLogs = false,
   }) =>
       TrackerConfig(
         recitationSpeed: speed,
@@ -397,6 +404,7 @@ class TrackerConfig {
         reanchorStallThreshold: reanchorStallThreshold,
         reanchor: reanchor,
         tajweed: tajweed,
+        enableDebugLogs: enableDebugLogs,
       );
 
   factory TrackerConfig.strict({
@@ -406,6 +414,7 @@ class TrackerConfig {
     int reanchorStallThreshold = defaultReanchorStallThreshold,
     ReanchorPolicy reanchor = const ReanchorPolicy(),
     TajweedConfig tajweed = const TajweedConfig(),
+    bool enableDebugLogs = false,
   }) =>
       TrackerConfig(
         recitationSpeed: speed,
@@ -415,6 +424,7 @@ class TrackerConfig {
         reanchorStallThreshold: reanchorStallThreshold,
         reanchor: reanchor,
         tajweed: tajweed,
+        enableDebugLogs: enableDebugLogs,
       );
 
   double get defaultMaxPathCost => policy.defaultMaxPathCost;
@@ -435,6 +445,7 @@ class TrackerConfig {
     int? reanchorStallThreshold,
     ReanchorPolicy? reanchor,
     TajweedConfig? tajweed,
+    bool? enableDebugLogs,
   }) {
     return TrackerConfig(
       recitationSpeed: recitationSpeed ?? this.recitationSpeed,
@@ -445,6 +456,7 @@ class TrackerConfig {
           reanchorStallThreshold ?? this.reanchorStallThreshold,
       reanchor: reanchor ?? this.reanchor,
       tajweed: tajweed ?? this.tajweed,
+      enableDebugLogs: enableDebugLogs ?? this.enableDebugLogs,
     );
   }
 
@@ -459,7 +471,8 @@ class TrackerConfig {
           enableAutoReanchor == other.enableAutoReanchor &&
           reanchorStallThreshold == other.reanchorStallThreshold &&
           reanchor == other.reanchor &&
-          tajweed == other.tajweed;
+          tajweed == other.tajweed &&
+          enableDebugLogs == other.enableDebugLogs;
 
   @override
   int get hashCode => Object.hash(
@@ -470,5 +483,6 @@ class TrackerConfig {
         reanchorStallThreshold,
         reanchor,
         tajweed,
+        enableDebugLogs,
       );
 }

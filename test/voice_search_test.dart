@@ -56,5 +56,25 @@ void main() {
 
       strictController.dispose();
     });
+
+    test('emits onLog entries only when enableDebugLogs is true', () async {
+      final repo = QuranRepository.fromJsonString(_searchJson);
+      final controller = VoiceSearchController(repository: repo);
+      final logs = <QuranTarteelLog>[];
+      final sub = controller.onLog.listen(logs.add);
+
+      await controller.preloadIndex();
+      await controller.stopSearch('لaهuحaد');
+      expect(logs, isEmpty);
+
+      controller.enableDebugLogs = true;
+      await controller.stopSearch('لaهuحaد');
+      expect(logs, isNotEmpty);
+      expect(logs.single.tag, 'VoiceSearch');
+      expect(logs.single.message, contains('Matched'));
+
+      await sub.cancel();
+      controller.dispose();
+    });
   });
 }

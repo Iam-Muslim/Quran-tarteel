@@ -251,6 +251,7 @@ class VoiceSearchController {
   final List<String> ignorePrefixes;
   final bool useAdaptiveErrorRatio;
   final bool allowSuffixFallback;
+  bool enableDebugLogs;
 
   PhoneticSearch? _search;
   List<String>? _normalizedPrefixes;
@@ -259,9 +260,15 @@ class VoiceSearchController {
       StreamController<bool>.broadcast();
   final StreamController<VoiceSearchResult?> _resultsController =
       StreamController<VoiceSearchResult?>.broadcast();
+  final StreamController<QuranTarteelLog> _logController =
+      StreamController<QuranTarteelLog>.broadcast();
 
   Stream<bool> get onIndexLoadingChanged => _indexLoadingController.stream;
   Stream<VoiceSearchResult?> get onSearchResult => _resultsController.stream;
+
+  /// Broadcast stream of opt-in diagnostic logs emitted when
+  /// [enableDebugLogs] is `true`.
+  Stream<QuranTarteelLog> get onLog => _logController.stream;
 
   bool _isIndexLoading = false;
   bool get isIndexLoading => _isIndexLoading;
@@ -280,7 +287,16 @@ class VoiceSearchController {
     this.ignorePrefixes = const [],
     this.useAdaptiveErrorRatio = false,
     this.allowSuffixFallback = false,
+    this.enableDebugLogs = false,
   });
+
+  void _log(
+    String Function() build, {
+    QuranTarteelLogLevel level = QuranTarteelLogLevel.debug,
+  }) {
+    if (!enableDebugLogs || _logController.isClosed) return;
+    _logController.add(QuranTarteelLog(level, 'VoiceSearch', build()));
+  }
 
   Future<void> preloadIndex() {
     if (_search != null) return Future.value();
@@ -300,8 +316,16 @@ class VoiceSearchController {
             if (p.isNotEmpty) PhoneticSearch.normalizeQuery(p, coreCodeMask: mask),
         ];
         _search = search;
-      } catch (_) {
+        _log(
+          () => 'Phonetic search index loaded (${repository.surahCount} surahs)',
+          level: QuranTarteelLogLevel.info,
+        );
+      } catch (error) {
         _search = null;
+        _log(
+          () => 'Failed to load phonetic search index: $error',
+          level: QuranTarteelLogLevel.error,
+        );
         rethrow;
       } finally {
         _setLoading(false);
@@ -514,7 +538,10 @@ class VoiceSearchController {
       }
     }
 
-    if (rawMatches.isEmpty) return null;
+    if (rawMatches.isEmpty) {
+      _log(() => 'No match for query (len=$searchLen, ratio=$effectiveRatio)');
+      return null;
+    }
 
     final Map<String, PhonemesSearchResult> bestPerAyah = {};
     for (final r in rawMatches) {
@@ -584,6 +611,12 @@ class VoiceSearchController {
       }
     }
 
+    _log(
+      () => 'Matched ${candidates.length} ayahs; top=${candidates.first.surah}:'
+          '${candidates.first.ayah} dist=${candidates.first.distance} '
+          'unique=$isUnique',
+    );
+
     return VoiceSearchResult(
       queryText: text,
       candidates: candidates,
@@ -594,7 +627,14 @@ class VoiceSearchController {
 
   void dispose() {
     _search?.dispose();
-    _resultsController.close();
-    _indexLoadingController.close();
+    if (!_resultsController.isClosed) {
+      _resultsController.close();
+    }
+    if (!_indexLoadingController.isClosed) {
+      _indexLoadingController.close();
+    }
+    if (!_logController.isClosed) {
+      _logController.close();
+    }
   }
 }

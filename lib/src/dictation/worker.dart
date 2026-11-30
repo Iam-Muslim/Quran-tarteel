@@ -167,6 +167,12 @@ class BufferTrimmedEvent extends IsolateEvent {
   });
 }
 
+class DebugLogEvent extends IsolateEvent {
+  final QuranTarteelLog entry;
+
+  const DebugLogEvent(this.entry);
+}
+
 class IsolateErrorEvent extends IsolateEvent {
   final Object error;
   final StackTrace? stackTrace;
@@ -184,25 +190,40 @@ class PhonemeAlignmentIsolate {
       StreamController<AutoReanchorEvent>.broadcast();
   final StreamController<BufferTrimmedEvent> _bufferTrimmedStreamController =
       StreamController<BufferTrimmedEvent>.broadcast();
+  final StreamController<QuranTarteelLog> _logStreamController =
+      StreamController<QuranTarteelLog>.broadcast();
 
   Stream<WordMatchedEvent> get wordStream => _wordStreamController.stream;
   Stream<AutoReanchorEvent> get autoReanchorStream =>
       _autoReanchorStreamController.stream;
   Stream<BufferTrimmedEvent> get bufferTrimmedStream =>
       _bufferTrimmedStreamController.stream;
+  Stream<QuranTarteelLog> get logStream => _logStreamController.stream;
 
   Future<void> start() => _transport.start();
 
   void _routeEvent(IsolateEvent event) {
     switch (event) {
       case WordMatchedEvent():
-        _wordStreamController.add(event);
+        if (!_wordStreamController.isClosed) {
+          _wordStreamController.add(event);
+        }
       case AutoReanchorEvent():
-        _autoReanchorStreamController.add(event);
+        if (!_autoReanchorStreamController.isClosed) {
+          _autoReanchorStreamController.add(event);
+        }
       case BufferTrimmedEvent():
-        _bufferTrimmedStreamController.add(event);
+        if (!_bufferTrimmedStreamController.isClosed) {
+          _bufferTrimmedStreamController.add(event);
+        }
+      case DebugLogEvent(:final entry):
+        if (!_logStreamController.isClosed) {
+          _logStreamController.add(entry);
+        }
       case IsolateErrorEvent(:final error, :final stackTrace):
-        _wordStreamController.addError(error, stackTrace);
+        if (!_wordStreamController.isClosed) {
+          _wordStreamController.addError(error, stackTrace);
+        }
     }
   }
 
@@ -287,5 +308,6 @@ class PhonemeAlignmentIsolate {
     _wordStreamController.close();
     _autoReanchorStreamController.close();
     _bufferTrimmedStreamController.close();
+    _logStreamController.close();
   }
 }
