@@ -4,7 +4,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
@@ -69,22 +68,26 @@ class SessionMistake {
 }
 
 class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
-  // Pass developer key from sdk.quranlab.ai via --dart-define=QURANLAB_KEY=qlk_v1_...
-  static const String _apiKey = String.fromEnvironment('QURANLAB_KEY');
+  static const String _envApiKey = String.fromEnvironment('QURANLAB_KEY');
+  static const TajweedClientOptions _clientOptions = TajweedClientOptions(
+    // Required for unpackaged Windows builds without MSIX identity.
+    appId: 'ai.quranlab.tarteel_example',
+  );
 
-  TajweedClient? _client;
   TajweedModel? _model;
   TajweedSession? _session;
-  final QuranRepository _repository = QuranRepository();
-  late final QuranScorer _scorer = QuranScorer(
-    repository: _repository,
-    isTajweed: true,
-  );
   TajweedSessionBinder? _binder;
+  final QuranRepository _repository = QuranRepository();
+  QuranScorer? _scorer;
   VoiceSearchController? _voiceSearch;
-  final AudioProcessor _audio = AudioProcessor();
+  StreamSubscription<TajweedEvent>? _binderEventSub;
+  StreamSubscription<WordMatchedEvent>? _wordSub;
+  StreamSubscription<AutoReanchorEvent>? _reanchorSub;
 
+  final TextEditingController _apiKeyController = TextEditingController();
+  bool _isInitializingEngine = false;
   bool _isEngineReady = false;
+  bool _needsApiKey = false;
   String? _initError;
   bool _isRecording = false;
 
@@ -159,34 +162,62 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
     }
   }
 
-  Future<void> _initEngine() async {
+  Future<void> _initEngine({String? manualApiKey}) async {
+    if (_isInitializingEngine) return;
+    setState(() {
+      _isInitializingEngine = true;
+      _initError = null;
+    });
+
     try {
-      if (_apiKey.isEmpty) {
-        throw StateError(
-          'Compile with --dart-define=QURANLAB_KEY=qlk_v1_... to run example.',
-        );
+      if (!_repository.isLoaded) {
+        await _repository.loadAsset();
+      }
+      _voiceSearch ??= VoiceSearchController(repository: _repository);
+      await _voiceSearch!.preloadIndex();
+
+      await _binderEventSub?.cancel();
+      _binderEventSub = null;
+      await _wordSub?.cancel();
+      _wordSub = null;
+      await _reanchorSub?.cancel();
+      _reanchorSub = null;
+      await _session?.cancel().catchError((_) {});
+      _session = null;
+      await _binder?.dispose();
+      _binder = null;
+      _scorer?.dispose();
+      _scorer = null;
+
+      final apiKey = (manualApiKey ?? _envApiKey).trim();
+      if (apiKey.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _needsApiKey = true;
+            _isEngineReady = false;
+            _isInitializingEngine = false;
+          });
+        }
+        return;
       }
 
-      // For unpackaged Windows apps without package identity, pass:
-      // options: TajweedClientOptions(appId: 'com.example.app')
-      _client = await TajweedClient.create(_apiKey);
-      final model = await _client!.model();
+      if (mounted) {
+        setState(() => _needsApiKey = false);
+      }
+
+      final client = await TajweedClient.create(apiKey, options: _clientOptions);
+      final model = await client.model();
       _model = model;
 
-      final wordsPhonemesJson =
-          await rootBundle.loadString('assets/model/words_phonemes.json');
-      _repository.loadJsonString(wordsPhonemesJson);
-
-      if (_scorer.tajweedConfig.checkQalqalah) {
-        final tau = TajweedTakeDecoder.requireValidatedQalqalahTau(model);
-        _scorer.updateTajweedConfig(
-          _scorer.tajweedConfig.copyWith(qalqalahTau: tau),
-        );
-      }
-      await _scorer.initialize();
-      _scorer.setTargetAyah(_currentSurah, _activeAyah);
-      _scorer.onWordEvaluated.listen(_onWordEvaluated);
-      _scorer.onAutoReanchored.listen((event) {
+      final scorer = QuranScorer(
+        repository: _repository,
+        isTajweed: true,
+        config: const TrackerConfig(),
+      );
+      await scorer.initialize();
+      scorer.setTargetAyah(_currentSurah, _activeAyah);
+      _wordSub = scorer.onWordEvaluated.listen(_onWordEvaluated);
+      _reanchorSub = scorer.onAutoReanchored.listen((event) {
         if (!mounted) return;
         setState(() {
           _activeAyah = event.ayah;
@@ -194,19 +225,46 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
         });
       });
 
-      _binder = TajweedSessionBinder(
+      final binder = TajweedSessionBinder(
         vocab: model.tokens,
-        scorer: _scorer,
+        scorer: scorer,
+        onError: (err, _) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('SDK error: $err')),
+          );
+        },
       );
-      _voiceSearch = VoiceSearchController(repository: _repository);
-      await _voiceSearch!.preloadIndex();
+      _binderEventSub = binder.onSessionEvent.listen((event) {
+        if (event is TajweedEnded && mounted) {
+          setState(() {
+            _session = null;
+            _isRecording = false;
+          });
+        }
+      });
+      _binder = binder;
+      _scorer = scorer;
 
       if (mounted) {
-        setState(() => _isEngineReady = true);
+        setState(() {
+          _isEngineReady = true;
+          _isInitializingEngine = false;
+        });
+      }
+    } on TajweedError catch (e) {
+      if (mounted) {
+        setState(() {
+          _initError = '${e.code}: ${e.message}\n${e.fix}';
+          _isInitializingEngine = false;
+        });
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _initError = e.toString());
+        setState(() {
+          _initError = e.toString();
+          _isInitializingEngine = false;
+        });
       }
     }
   }
@@ -259,8 +317,9 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
       _wordVerdicts.clear();
       _sessionMistakes.clear();
     });
-    if (_scorer.isInitialized) {
-      _scorer.setTargetAyah(_currentSurah, 1);
+    final scorer = _scorer;
+    if (scorer != null && scorer.isInitialized) {
+      scorer.setTargetAyah(_currentSurah, 1);
     }
   }
 
@@ -273,55 +332,71 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
   }
 
   Future<void> _startRecording() async {
-    if (!_isEngineReady || _model == null || _binder == null) {
+    final model = _model;
+    final binder = _binder;
+    final scorer = _scorer;
+    if (!_isEngineReady || model == null || binder == null || scorer == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(_initError != null
-                ? 'فشل تهيئة المحرك: $_initError'
-                : 'المحرك قيد التهيئة، يرجى الانتظار...'),
+            content: Text(
+              _needsApiKey
+                  ? 'أدخل مفتاح QuranLab أولاً أو مرّر --dart-define=QURANLAB_KEY=...'
+                  : _initError != null
+                      ? 'فشل تهيئة المحرك: $_initError'
+                      : 'المحرك قيد التهيئة، يرجى الانتظار...',
+            ),
           ),
         );
       }
       return;
     }
-    final hasPerm = await _audio.hasPermission();
-    if (!hasPerm) {
+
+    try {
+      scorer.setTargetAyah(_currentSurah, _activeAyah);
+      final session = await model.listen(
+        options: const TajweedSessionOptions(
+          heads: TajweedTakeDecoder.activeHeads,
+          topK: TajweedTakeDecoder.defaultTopK,
+        ),
+      );
+      _session = session;
+      await binder.attach(session);
+      if (mounted) {
+        setState(() => _isRecording = true);
+      }
+    } on TajweedError catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Microphone permission required.')),
+          SnackBar(content: Text('${e.code}: ${e.message}')),
         );
       }
-      return;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر بدء التسجيل: $e')),
+        );
+      }
     }
-
-    _scorer.setTargetAyah(_currentSurah, _activeAyah);
-    final session = await _model!.session(
-      options: const TajweedSessionOptions(
-        heads: TajweedTakeDecoder.activeHeads,
-        topK: TajweedTakeDecoder.defaultTopK,
-      ),
-    );
-    _session = session;
-    await _binder!.attach(session);
-
-    await _audio.start(
-      onChunk: (Float32List chunk, bool isFinal) {
-        session.push(chunk);
-      },
-    );
-
-    setState(() => _isRecording = true);
   }
 
   Future<void> _stopRecording() async {
-    await _audio.stop();
     final session = _session;
+    final binder = _binder;
     _session = null;
-    if (session != null && _binder != null) {
-      await _binder!.finishAndFlush(session);
+    if (session != null) {
+      if (binder != null) {
+        await binder.finishAndFlush(session).catchError((_) async {
+          await session.cancel();
+          return session.finish();
+        });
+      } else {
+        await session.cancel();
+      }
     }
-    setState(() => _isRecording = false);
+    if (mounted) {
+      setState(() => _isRecording = false);
+    }
   }
 
   /// Opens the "أخطاء" (Mistakes) session summary modal sheet
@@ -468,13 +543,29 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
   }
 
   /// Opens the Voice Search ("Recite to Navigate") dialog
-  void _openVoiceSearchDialog() {
-    showDialog(
+  Future<void> _openVoiceSearchDialog() async {
+    final model = _model;
+    if (!_isEngineReady || model == null || _voiceSearch == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _needsApiKey
+                ? 'أدخل مفتاح QuranLab أولاً لتفعيل البحث الصوتي.'
+                : 'المحرك غير جاهز بعد.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (_isRecording) {
+      await _stopRecording();
+    }
+    if (!mounted) return;
+    await showDialog<void>(
       context: context,
       builder: (ctx) => _VoiceSearchDialog(
-        model: _model,
-        voiceSearch: _voiceSearch,
-        audio: _audio,
+        model: model,
+        voiceSearch: _voiceSearch!,
         onAyahSelected: (surah, ayah) {
           Navigator.pop(ctx);
           _switchSurah(surah);
@@ -484,13 +575,92 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
     );
   }
 
+  Widget _buildStatusBanner() {
+    if (_needsApiKey) {
+      return Container(
+        margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: const Color(0xFFECFDF5),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFF10B981)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Connect a QuranLab API key (sdk.quranlab.ai) or launch with '
+              '--dart-define=QURANLAB_KEY=qlk_v1_...',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _apiKeyController,
+                    decoration: const InputDecoration(
+                      hintText: 'qlk_v1_...',
+                      isDense: true,
+                      filled: true,
+                      fillColor: Colors.white,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: _isInitializingEngine
+                      ? null
+                      : () => _initEngine(manualApiKey: _apiKeyController.text),
+                  child: Text(_isInitializingEngine ? '...' : 'Connect'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_initError != null) {
+      return Container(
+        margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFEF2F2),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFEF4444)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                _initError!,
+                style: const TextStyle(fontSize: 12, color: Color(0xFF991B1B)),
+              ),
+            ),
+            TextButton(
+              onPressed: _isInitializingEngine ? null : () => _initEngine(),
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return const SizedBox.shrink();
+  }
+
   @override
   void dispose() {
-    _audio.stop();
-    _binder?.dispose();
+    _apiKeyController.dispose();
+    _binderEventSub?.cancel();
+    _wordSub?.cancel();
+    _reanchorSub?.cancel();
+    unawaited(_session?.cancel().catchError((_) {}));
+    unawaited(_binder?.dispose());
     _voiceSearch?.dispose();
-    _scorer.dispose();
-    _client?.close();
+    _scorer?.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -553,7 +723,11 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
               children: [
                 // ── Verse List Flow (Authentic Display Words) ──
                 Positioned.fill(
-                  child: ListView.builder(
+                  child: Column(
+                    children: [
+                      _buildStatusBanner(),
+                      Expanded(
+                        child: ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.only(
                       left: 16.0,
@@ -679,6 +853,9 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
                       );
                     },
                   ),
+                      ),
+                    ],
+                  ),
                 ),
 
                 // ── Bottom Floating Bar (Matching Screenshot) ──
@@ -803,15 +980,13 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
 
 // ── Voice Search ("Recite to Navigate") Dialog ──
 class _VoiceSearchDialog extends StatefulWidget {
-  final TajweedModel? model;
-  final VoiceSearchController? voiceSearch;
-  final AudioProcessor audio;
+  final TajweedModel model;
+  final VoiceSearchController voiceSearch;
   final void Function(int surah, int ayah) onAyahSelected;
 
   const _VoiceSearchDialog({
     required this.model,
     required this.voiceSearch,
-    required this.audio,
     required this.onAyahSelected,
   });
 
@@ -824,7 +999,8 @@ class _VoiceSearchDialogState extends State<_VoiceSearchDialog> {
   String _searchQuery = '';
   List<AyahSearchMatch> _matches = [];
   TajweedSession? _session;
-  StreamSubscription<TajweedChunk>? _chunkSub;
+  StreamSubscription<TranscriptionResult>? _transcriptSub;
+  StreamSubscription<TajweedEvent>? _eventSub;
   StreamSubscription<VoiceSearchResult?>? _searchSub;
 
   @override
@@ -834,51 +1010,61 @@ class _VoiceSearchDialogState extends State<_VoiceSearchDialog> {
   }
 
   Future<void> _startSearchSession() async {
-    final model = widget.model;
-    final voiceSearch = widget.voiceSearch;
-    if (model == null || voiceSearch == null) return;
+    try {
+      await widget.voiceSearch.startSearch();
+      _searchSub = widget.voiceSearch.onSearchResult.listen((res) {
+        if (mounted && res != null) {
+          setState(() {
+            _searchQuery = res.queryText;
+            _matches = res.candidates;
+          });
+        }
+      });
 
-    final hasPerm = await widget.audio.hasPermission();
-    if (!hasPerm) return;
-
-    await voiceSearch.startSearch();
-    _searchSub = voiceSearch.onSearchResult.listen((res) {
-      if (mounted && res != null) {
-        setState(() {
-          _searchQuery = res.queryText;
-          _matches = res.candidates;
-        });
+      final session = await widget.model.listen(
+        options: const TajweedSessionOptions(
+          heads: TajweedTakeDecoder.wordOnlyHeads,
+          topK: TajweedTakeDecoder.defaultTopK,
+          endOnSilenceMs: 1500,
+        ),
+      );
+      if (!mounted) {
+        await session.cancel();
+        return;
       }
-    });
+      _session = session;
 
-    final session = await model.session(
-      options: const TajweedSessionOptions(
-        heads: TajweedTakeDecoder.wordOnlyHeads,
-      ),
-    );
-    _session = session;
-    _chunkSub = session.chunks.listen((chunk) {
-      final text = TajweedTakeDecoder.formatDecodedText(chunk.decoded.tokens);
-      if (text.isNotEmpty) {
-        unawaited(voiceSearch.processRealtime(text));
+      _transcriptSub = TajweedTakeDecoder.decodeSessionStream(
+        session,
+        vocab: widget.model.tokens,
+        requireQalqalahHead: false,
+      ).listen((res) {
+        if (res.text.isNotEmpty) {
+          unawaited(widget.voiceSearch.processRealtime(res.text));
+        }
+      });
+      _eventSub = session.events.listen((event) {
+        if (event is TajweedEnded && mounted) {
+          setState(() => _isListening = false);
+        }
+      });
+
+      if (mounted) {
+        setState(() => _isListening = true);
       }
-    });
-
-    await widget.audio.start(
-      onChunk: (chunk, isFinal) {
-        session.push(chunk);
-      },
-    );
-
-    setState(() => _isListening = true);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isListening = false);
+      }
+    }
   }
 
   @override
   void dispose() {
-    _chunkSub?.cancel();
+    _transcriptSub?.cancel();
+    _eventSub?.cancel();
     _searchSub?.cancel();
-    _session?.cancel();
-    widget.audio.stop();
+    unawaited(_session?.cancel().catchError((_) {}));
     super.dispose();
   }
 

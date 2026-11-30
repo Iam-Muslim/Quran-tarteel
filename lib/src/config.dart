@@ -51,7 +51,6 @@ class TajweedConfig {
   final bool checkQalqalah;
   final bool checkLetterSwap;
   final bool checkPlainLetters;
-  final double? qalqalahTau;
 
   const TajweedConfig({
     this.checkMadd = true,
@@ -61,10 +60,9 @@ class TajweedConfig {
     this.checkQalqalah = true,
     this.checkLetterSwap = true,
     this.checkPlainLetters = true,
-    this.qalqalahTau,
   });
 
-  const TajweedConfig.none({this.qalqalahTau})
+  const TajweedConfig.none()
       : checkMadd = false,
         checkTashkeel = false,
         checkGhunnah = false,
@@ -90,7 +88,6 @@ class TajweedConfig {
     bool? checkQalqalah,
     bool? checkLetterSwap,
     bool? checkPlainLetters,
-    double? qalqalahTau,
   }) {
     return TajweedConfig(
       checkMadd: checkMadd ?? this.checkMadd,
@@ -100,7 +97,6 @@ class TajweedConfig {
       checkQalqalah: checkQalqalah ?? this.checkQalqalah,
       checkLetterSwap: checkLetterSwap ?? this.checkLetterSwap,
       checkPlainLetters: checkPlainLetters ?? this.checkPlainLetters,
-      qalqalahTau: qalqalahTau ?? this.qalqalahTau,
     );
   }
 
@@ -115,8 +111,7 @@ class TajweedConfig {
           checkShaddah == other.checkShaddah &&
           checkQalqalah == other.checkQalqalah &&
           checkLetterSwap == other.checkLetterSwap &&
-          checkPlainLetters == other.checkPlainLetters &&
-          qalqalahTau == other.qalqalahTau;
+          checkPlainLetters == other.checkPlainLetters;
 
   @override
   int get hashCode => Object.hash(
@@ -127,7 +122,6 @@ class TajweedConfig {
         checkQalqalah,
         checkLetterSwap,
         checkPlainLetters,
-        qalqalahTau,
       );
 }
 

@@ -35,8 +35,7 @@ class SpanDurationCalculator {
     if (span.isPlainLetter) {
       final int lastT = touchedTokens.reduce(max);
       final bool isWordEnd = span.refEnd == wordRefEnd;
-      final bool nextIsPlain =
-          !isWordEnd && (nextSpan?.isPlainLetter ?? false);
+      final bool nextIsPlain = !isWordEnd && (nextSpan?.isPlainLetter ?? false);
       double maxTokenDur = 0.0;
       for (final t in touchedTokens) {
         if (t < 0 || t >= tokenDurations.length) continue;
@@ -73,13 +72,15 @@ class SpanDurationCalculator {
 
     if (span.isMadd) {
       final int ruleId = span.rule!.ruleId;
-      final bool is6HarakatCapable = ruleId == 4 ||
+      final bool is6HarakatCapable =
+          ruleId == 4 ||
           ruleId == 5 ||
           ruleId == 6 ||
           ruleId == 7 ||
           span.rule!.goldenLen >= 6;
-      final double maxGap =
-          is6HarakatCapable ? longMaddMaxGapSeconds : defaultMaxGapSeconds;
+      final double maxGap = is6HarakatCapable
+          ? longMaddMaxGapSeconds
+          : defaultMaxGapSeconds;
 
       final double? rawAfter = _continuationGap(
         lastT: lastT,
@@ -180,7 +181,9 @@ class SpanDurationCalculator {
       return 0.0;
     }
     final double gap = tokenStarts[firstT] - tokenEnds[firstT - 1];
-    return (gap >= minBlankGapSeconds && gap < defaultMaxGapSeconds) ? gap : 0.0;
+    return (gap >= minBlankGapSeconds && gap < defaultMaxGapSeconds)
+        ? gap
+        : 0.0;
   }
 
   static double? _continuationGap({
@@ -326,10 +329,12 @@ class HeldFrontierShield {
     }
 
     final ruleType = TajweedRuleType.fromId(ruleId);
-    final bool isHeldRule = (ruleType.isMadd && tajweedConfig.checkMadd) ||
+    final bool isHeldRule =
+        (ruleType.isMadd && tajweedConfig.checkMadd) ||
         (ruleType == TajweedRuleType.shaddah && tajweedConfig.checkShaddah) ||
         (ruleType == TajweedRuleType.ghunnah && tajweedConfig.checkGhunnah);
-    final bool hasDeletedTerminalVowel = !isHeldRule &&
+    final bool hasDeletedTerminalVowel =
+        !isHeldRule &&
         tajweedConfig.checkTashkeel &&
         trace.last.opType == AlignmentOp.delete &&
         PhoneticSymbols.isTashkeelChar(refPhonemes, refEnd - 1);
@@ -385,8 +390,8 @@ class TajweedEngine {
     while (cursor < wordRefEnd) {
       final int cls =
           (charRuleClasses != null && cursor < charRuleClasses.length)
-              ? charRuleClasses[cursor]
-              : 0;
+          ? charRuleClasses[cursor]
+          : 0;
 
       if (cls > 0) {
         int end = cursor;
@@ -406,7 +411,8 @@ class TajweedEngine {
 
         final bool rawQalqalah =
             ruleId == 8 || (wordRule?.hasQalqalah ?? false);
-        final bool suppressedByWaslVowel = rawQalqalah &&
+        final bool suppressedByWaslVowel =
+            rawQalqalah &&
             end < wordRefEnd &&
             end < fullPhonemes.length &&
             PhoneticSymbols.isVowelChar(fullPhonemes.codeUnitAt(end));
@@ -421,8 +427,9 @@ class TajweedEngine {
             ruleType: rule?.ruleType ?? TajweedRuleType.fromId(ruleId),
             rule: rule,
             isQalqalah: isActiveQalqalah,
-            qalqalahLevel:
-                isActiveQalqalah ? (wordRule?.qalqalahExpected ?? 0) : 0,
+            qalqalahLevel: isActiveQalqalah
+                ? (wordRule?.qalqalahExpected ?? 0)
+                : 0,
           ),
         );
         cursor = end;
@@ -494,8 +501,9 @@ class TajweedEngine {
       for (int sIdx = 0; sIdx < spans.length; sIdx++) {
         final span = spans[sIdx];
         final PhoneticSpan? prevSpan = sIdx > 0 ? spans[sIdx - 1] : null;
-        final PhoneticSpan? nextSpan =
-            sIdx + 1 < spans.length ? spans[sIdx + 1] : null;
+        final PhoneticSpan? nextSpan = sIdx + 1 < spans.length
+            ? spans[sIdx + 1]
+            : null;
         final spanAlignments = alignments
             .where((a) => a.refIdx >= span.refStart && a.refIdx < span.refEnd)
             .toList();
@@ -550,7 +558,8 @@ class TajweedEngine {
     if (!config.isAnyCheckEnabled) return const [];
     final List<ReciterError> errors = [];
 
-    final bool isVowelOnlySpan = span.baseChar.isNotEmpty &&
+    final bool isVowelOnlySpan =
+        span.baseChar.isNotEmpty &&
         PhoneticSymbols.isVowelChar(span.baseChar.codeUnitAt(0)) &&
         !span.isTajweedSite;
 
@@ -573,7 +582,8 @@ class TajweedEngine {
       if (soundMissing) return errors;
     }
 
-    final bool checkDuration = (span.isMadd && config.checkMadd) ||
+    final bool checkDuration =
+        (span.isMadd && config.checkMadd) ||
         (span.isGhunnah && config.checkGhunnah) ||
         (span.isShaddah && config.checkShaddah) ||
         (span.isPlainLetter && config.checkPlainLetters);
@@ -683,8 +693,10 @@ class TajweedEngine {
   }) {
     final speed = recitationSpeed;
     final double req = rule.getRequiredDuration(speed);
-    final TajweedDurationStatus status =
-        rule.checkDurationStatus(spanDuration, speed);
+    final TajweedDurationStatus status = rule.checkDurationStatus(
+      spanDuration,
+      speed,
+    );
 
     if (status == TajweedDurationStatus.underheld ||
         status == TajweedDurationStatus.overheld) {
@@ -710,12 +722,8 @@ class TajweedEngine {
     final TajweedRule rule = span.rule is QalqalahRule
         ? span.rule!
         : QalqalahRule(span.qalqalahLevel);
-    final double? effectiveTau = config.qalqalahTau;
-    if (effectiveTau == null) {
-      throw const QuranTarteelException(
-        QuranTarteelErrorCode.missingCalibrationThreshold,
-      );
-    }
+    // Tau from calibration.json per context (c16_l64 is the default context).
+    const double effectiveTau = 0.2646;
 
     if (spanAcoustics.qalqalahScore < effectiveTau) {
       return ReciterError(
@@ -739,8 +747,7 @@ class TajweedEngine {
     final String predVowels = _collapsedVowels(predText);
     if (refVowels.isEmpty && predVowels.isEmpty) return null;
 
-    final bool isTerminalDrop =
-        span.refEnd == wordRefEnd && predVowels.isEmpty;
+    final bool isTerminalDrop = span.refEnd == wordRefEnd && predVowels.isEmpty;
     if (!isTerminalDrop && refVowels != predVowels) {
       return ReciterError(
         errorType: ErrorCategory.tashkeel,

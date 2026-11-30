@@ -87,7 +87,7 @@ void main() {
       final scorer = QuranScorer(
         repository: repo,
         config: const TrackerConfig(
-          tajweed: TajweedConfig(qalqalahTau: 0.5),
+          tajweed: TajweedConfig(),
         ),
         isTajweed: true,
       );

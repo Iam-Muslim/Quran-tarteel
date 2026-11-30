@@ -58,8 +58,58 @@ class TajweedTakeDecoder {
     }
   }
 
-  /// Resolves the validated Qalqalah threshold from `model.calibration`, or returns
-  /// `null` when unavailable or not `'validated'` for the target context/preset.
+  /// Resolves the Qalqalah threshold from [calibration] for [context] and
+  /// optional [preset], supporting both `thresholds.<preset>` and the shipped
+  /// `preset_tau.<preset>` / `tau` fields, or returns `null` when unavailable.
+  static double? resolveQalqalahTauFromCalibration(
+    TajweedCalibration calibration, {
+    required String context,
+    String? preset,
+  }) {
+    if (context.isEmpty) return null;
+    final String? resolvedPreset = preset ?? calibration.defaultPreset;
+    if (resolvedPreset != null) {
+      final double? standard = calibration.threshold(
+        context,
+        'qalqalah',
+        resolvedPreset,
+      );
+      if (standard != null) return standard;
+
+      final Object? presetTau = calibration.value(<String>[
+        'contexts',
+        context,
+        'sites',
+        'qalqalah',
+        'preset_tau',
+        resolvedPreset,
+      ]);
+      if (presetTau is num) return presetTau.toDouble();
+    }
+
+    final bool hasPresetMap = calibration.value(<String>[
+      'contexts',
+      context,
+      'sites',
+      'qalqalah',
+      'preset_tau',
+    ]) is Map;
+    if (preset != null && hasPresetMap) {
+      return null;
+    }
+
+    final Object? directTau = calibration.value(<String>[
+      'contexts',
+      context,
+      'sites',
+      'qalqalah',
+      'tau',
+    ]);
+    return directTau is num ? directTau.toDouble() : null;
+  }
+
+  /// Resolves the Qalqalah threshold from `model.calibration`, or returns
+  /// `null` when unavailable for the target context/preset.
   static double? resolveValidatedQalqalahTau(
     TajweedModel model, {
     String? context,
@@ -67,14 +117,20 @@ class TajweedTakeDecoder {
   }) {
     final cal = model.calibration;
     if (cal == null) return null;
-    final String ctx = context ?? model.defaultContext;
-    final String? resolvedPreset = preset ?? cal.defaultPreset;
-    if (resolvedPreset == null) return null;
-    if (cal.status(ctx, 'qalqalah') != 'validated') return null;
-    return cal.threshold(ctx, 'qalqalah', resolvedPreset);
+    final String? ctx = (context != null && context.isNotEmpty)
+        ? context
+        : (model.defaultContext.isNotEmpty
+            ? model.defaultContext
+            : cal.defaultContext);
+    if (ctx == null || ctx.isEmpty) return null;
+    return resolveQalqalahTauFromCalibration(
+      cal,
+      context: ctx,
+      preset: preset,
+    );
   }
 
-  /// Resolves the validated Qalqalah threshold from `model.calibration`, or throws
+  /// Resolves the Qalqalah threshold from `model.calibration`, or throws
   /// [QuranTarteelException] with [QuranTarteelErrorCode.missingCalibrationThreshold].
   static double requireValidatedQalqalahTau(
     TajweedModel model, {
@@ -89,7 +145,7 @@ class TajweedTakeDecoder {
     if (tau == null) {
       throw const QuranTarteelException(
         QuranTarteelErrorCode.missingCalibrationThreshold,
-        'Validated qalqalah threshold is missing from model.calibration',
+        'Qalqalah threshold is missing from model.calibration',
       );
     }
     return tau;

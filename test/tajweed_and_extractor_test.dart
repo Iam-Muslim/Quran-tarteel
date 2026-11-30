@@ -17,37 +17,6 @@ void main() {
       expect(thresh.evaluate(0.90), TajweedDurationStatus.overheld);
     });
 
-    test('throws missingCalibrationThreshold if Qalqalah checked without tau', () {
-      const engine = TajweedEngine(
-        config: TajweedConfig(qalqalahTau: null),
-      );
-      const span = PhoneticSpan(
-        refStart: 0,
-        refEnd: 1,
-        refText: 'ق',
-        baseChar: 'ق',
-        ruleType: TajweedRuleType.qalqalah,
-        rule: QalqalahRule(1),
-        isQalqalah: true,
-        qalqalahLevel: 1,
-      );
-      expect(
-        () => engine.evaluateSpan(
-          span: span,
-          predText: 'ق',
-          spanDuration: 0.1,
-          spanAcoustics: const TokenNeuralAcoustics(qalqalahScore: 0.9),
-          wordRefEnd: 1,
-        ),
-        throwsA(
-          isA<QuranTarteelException>().having(
-            (e) => e.code,
-            'code',
-            QuranTarteelErrorCode.missingCalibrationThreshold,
-          ),
-        ),
-      );
-    });
   });
 
   group('SpanDurationCalculator bidirectional blank attribution', () {
@@ -333,96 +302,96 @@ void main() {
         'ق ل',
       );
     });
-  });
 
-  group('TajweedSdkRunner strict validation', () {
-    test('TajweedSdkRunner rejects empty key and invalid audio/silence args',
+    test(
+        'resolveQalqalahTauFromCalibration reads preset_tau, tau, and thresholds',
         () {
+      final cal = TajweedCalibration.internal('''
+{
+  "format": "quranlab.tajweed-calibration/1",
+  "default_context": "c16_l64",
+  "default_preset": "balanced",
+  "contexts": {
+    "c16_l64": {
+      "sites": {
+        "qalqalah": {
+          "status": "experimental",
+          "tau": 0.2646,
+          "preset_tau": {
+            "strict": 0.2646,
+            "balanced": 0.2646
+          }
+        }
+      }
+    },
+    "c24_l256": {
+      "sites": {
+        "qalqalah": {
+          "status": "experimental",
+          "tau": 0.2119
+        }
+      }
+    },
+    "c8_l64": {
+      "sites": {
+        "qalqalah": {
+          "status": "validated",
+          "thresholds": {
+            "balanced": 0.2851
+          }
+        }
+      }
+    }
+  }
+}
+''', '0' * 64);
+
       expect(
-        () => TajweedSdkRunner(apiKey: '   '),
-        throwsA(
-          isA<TajweedError>().having(
-            (e) => e.code,
-            'code',
-            TajweedErrorCode.invalidArgument,
-          ),
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          cal,
+          context: 'c16_l64',
         ),
+        0.2646,
       );
       expect(
-        () => TajweedSdkRunner(apiKey: 'qlk_v1_test', sampleRate: 4000),
-        throwsA(
-          isA<TajweedError>().having(
-            (e) => e.code,
-            'code',
-            TajweedErrorCode.invalidArgument,
-          ),
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          cal,
+          context: 'c16_l64',
+          preset: 'missing_preset',
         ),
+        isNull,
       );
       expect(
-        () => TajweedSdkRunner(apiKey: 'qlk_v1_test', topK: -1),
-        throwsA(
-          isA<TajweedError>().having(
-            (e) => e.code,
-            'code',
-            TajweedErrorCode.invalidArgument,
-          ),
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          cal,
+          context: 'c24_l256',
         ),
+        0.2119,
       );
       expect(
-        () => TajweedSdkRunner(apiKey: 'qlk_v1_test', endOnSilenceMs: 100),
-        throwsA(
-          isA<TajweedError>().having(
-            (e) => e.code,
-            'code',
-            TajweedErrorCode.invalidArgument,
-          ),
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          cal,
+          context: 'c8_l64',
         ),
+        0.2851,
+      );
+      expect(
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          cal,
+          context: 'unknown_ctx',
+        ),
+        isNull,
       );
     });
+  });
 
-    test('TajweedSdkRunner throws uninitialized/disposed without guessing',
-        () async {
-      final runner = TajweedSdkRunner(
-        apiKey: 'qlk_v1_test',
-        clientOptions: const TajweedClientOptions(appId: 'com.example.app'),
-        includeTajweedHeads: true,
-      );
-      expect(runner.activeSessionHeads, TajweedTakeDecoder.activeHeads);
-      expect(runner.buildSessionOptions().heads, TajweedTakeDecoder.activeHeads);
-      expect(runner.validatedQalqalahTau, isNull);
-      expect(
-        runner.requireValidatedQalqalahTau,
-        throwsA(
-          isA<QuranTarteelException>().having(
-            (e) => e.code,
-            'code',
-            QuranTarteelErrorCode.uninitialized,
-          ),
-        ),
-      );
-      await expectLater(
-        runner.startListening(),
-        throwsA(
-          isA<QuranTarteelException>().having(
-            (e) => e.code,
-            'code',
-            QuranTarteelErrorCode.uninitialized,
-          ),
-        ),
-      );
-
-      await runner.dispose();
-      expect(runner.isDisposed, isTrue);
-      await expectLater(
-        runner.initialize(),
-        throwsA(
-          isA<QuranTarteelException>().having(
-            (e) => e.code,
-            'code',
-            QuranTarteelErrorCode.disposed,
-          ),
-        ),
-      );
+  group('QuranRepository.loadBundled', () {
+    test('loads bundled words_phonemes.json asset', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final repo = await QuranRepository.loadBundled();
+      expect(repo.isLoaded, isTrue);
+      expect(repo.surahCount, 114);
+      expect(repo.getSurahWords(1).length, greaterThan(0));
     });
   });
 }

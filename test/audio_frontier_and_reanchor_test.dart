@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:quran_tarteel/src/dictation/auto_reanchor.dart';
@@ -8,32 +6,6 @@ import 'package:quran_tarteel/src/dictation/worker.dart';
 import 'package:quran_tarteel/src/tajweed/tajweed_engine.dart';
 
 void main() {
-  group('Pcm16StreamNormalizer', () {
-    test('carries trailing odd byte across packets and normalizes Int16LE', () {
-      final normalizer = Pcm16StreamNormalizer();
-
-      // Single byte -> held in carry buffer, nothing emitted yet.
-      expect(normalizer.push(Uint8List.fromList([0x00])), isNull);
-
-      // Completes first sample 0x8000 (-32768 -> -1.0), plus trailing 0xFF.
-      final first = normalizer.push(Uint8List.fromList([0x80, 0xFF]));
-      expect(first, isNotNull);
-      expect(first!.length, 1);
-      expect(first[0], closeTo(-1.0, 1e-6));
-
-      // Completes second sample 0x7FFF (+32767 -> 32767 / 32768.0).
-      final second = normalizer.push(Uint8List.fromList([0x7F]));
-      expect(second, isNotNull);
-      expect(second!.length, 1);
-      expect(second[0], closeTo(32767 / 32768.0, 1e-6));
-
-      // Trailing odd byte followed by reset() discards carry cleanly.
-      expect(normalizer.push(Uint8List.fromList([0x12])), isNull);
-      normalizer.reset();
-      expect(normalizer.push(Uint8List.fromList([0x00, 0x00]))![0], 0.0);
-    });
-  });
-
   group('HeldFrontierShield & AutoReanchorFinder', () {
     test('holds word ending with Madd at live frontier and releases next word', () {
       const refPhonemes = 'مaa';

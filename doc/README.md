@@ -1,12 +1,12 @@
 # `quran_tarteel` Documentation
 
-`quran_tarteel` wraps pure-Dart Quran alignment, deterministic Tajweed verification, and phonetic search around the official `quranlab_tajweedformer` SDK (`4.0.4`).
+`quran_tarteel` wraps pure-Dart Quran alignment, deterministic Tajweed verification, and phonetic search around the official `quranlab_tajweedformer` SDK (`^4.1.0`).
 
 ## Guides
 
 | Guide | Covers |
 | :--- | :--- |
-| **[API, SDK Wiring & Configuration](API_GUIDE.md)** | API key activation, all wiring modes (full SDK, existing-SDK scoring-only, custom PCM `AudioProcessor`, pure-Dart `scoring.dart`, model-output-only), `TrackerConfig`, `MatchingPolicy`, lifecycle, and exceptions. |
+| **[API, SDK Wiring & Configuration](API_GUIDE.md)** | Official SDK wiring (`TajweedClient` -> `TajweedModel` -> `TajweedSession`), `TajweedSessionBinder`, `TajweedTakeDecoder`, custom/raw PCM (`model.session()`, Android DSP flags, `pumpPcm16`), pure-Dart `scoring.dart`, `TrackerConfig`, `MatchingPolicy`, and error handling. |
 | **[Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md)** | `VoiceSearchController`, `PhoneticSearch`, prefix ignoring, adaptive ratios, uniqueness detection, and `AutoReanchorFinder` forward stall recovery. |
 | **[Tajweed Rules & Grading](TAJWEED_RULES_AND_GRADING.md)** | `words_phonemes.json` rule taxonomy (`1..11`), `TajweedConfig`, `RecitationSpeed` duration tables, `SpanDurationCalculator`, `HeldFrontierShield`, Qalqalah burst scoring, and `WordMatchedEvent` / `ReciterError`. |
 
@@ -14,8 +14,9 @@
 
 ```text
   Microphone / PCM Stream
-    ├─ SDK mic: model.listen(...)
-    └─ Custom PCM: AudioProcessor / Pcm16StreamNormalizer ──► session.push(Float32List)
+    ├─ Mobile/Web mic: model.listen(...)
+    ├─ Desktop (`record`): TajweedRecorder().start(model)
+    └─ Custom / Raw PCM: RecordConfig(DSP off) ──► pumpPcm16 ──► session.pushInt16(Int16List)
                            │
                            ▼
               quranlab_tajweedformer SDK
@@ -47,10 +48,9 @@
 
 ```text
 lib/
-├── quran_tarteel.dart              # Main entrypoint: re-exports quranlab_tajweedformer + scoring.dart + AudioProcessor + TajweedTakeDecoder + TajweedSessionBinder
+├── quran_tarteel.dart              # Main entrypoint: re-exports quranlab_tajweedformer + scoring.dart + TajweedTakeDecoder + TajweedSessionBinder
 ├── scoring.dart                    # Pure-Dart entrypoint: QuranScorer + exported config/core/reference/search/tajweed types
 └── src/
-    ├── audio_processor.dart        # 16 kHz mono PCM-16LE -> Float32 mic recorder & Pcm16StreamNormalizer
     ├── config.dart                 # RecitationSpeed, TajweedConfig, MatchingStrictness, MatchingPolicy, ReanchorPolicy, TrackerConfig
     ├── core_types.dart             # QuranTarteelException, QuranCoordinate, PhoneticSymbols, TranscriptionResult
     ├── sdk_bridge.dart             # TajweedTakeDecoder

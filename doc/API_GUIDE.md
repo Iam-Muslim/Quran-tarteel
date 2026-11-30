@@ -1,49 +1,26 @@
 # API, SDK Wiring & Configuration Guide
 
-## 1. Adding the QuranLab API Key
+## 1. Using `quranlab_tajweedformer` Directly (No Wrapper Layer)
 
-`quranlab_tajweedformer` (`^4.1.0`) requires one process-wide `TajweedClient` initialized with a `qlk_v1_...` key from [sdk.quranlab.ai](https://sdk.quranlab.ai):
-- **Android / iOS:** Apps key
-- **Windows / Linux:** Desktop key (unpackaged Windows apps must also pass `TajweedClientOptions(appId: 'com.example.app')`)
-- **Web:** Web key configured for your origin(s)
-
-The easiest direct integration uses `TajweedSdkRunner`:
-
-```dart
-final runner = TajweedSdkRunner(
-  apiKey: const String.fromEnvironment('QURANLAB_KEY'),
-  clientOptions: const TajweedClientOptions(
-    appId: 'com.example.app', // required for unpackaged Windows builds
-  ),
-);
-await runner.initialize();
-```
-
-Or initialize `TajweedClient` directly:
+`quranlab_tajweedformer` (`^4.1.0`) is designed around four standard calls that `quran_tarteel` re-exports directly:
 
 ```dart
 final client = await TajweedClient.create(
-  apiKey,
-  options: const TajweedClientOptions(appId: 'com.example.app'),
+  const String.fromEnvironment('QURANLAB_KEY'),
+  options: const TajweedClientOptions(
+    appId: 'com.example.app', // required on unpackaged Windows builds
+  ),
 );
-final model = await client.model();
+final model = await client.model(
+  onProgress: (done, total) { /* optional progress bar */ },
+);
 ```
 
-Common ways to supply `apiKey` cleanly:
-- **Build-time define (recommended for open repos / CI):**
-  ```bash
-  flutter run --dart-define=QURANLAB_KEY=qlk_v1_...
-  ```
-  ```dart
-  const key = String.fromEnvironment('QURANLAB_KEY');
-  ```
-- **Direct constant or backend-fetched string** passed to `TajweedSdkRunner` or `TajweedClient.create(key)`.
-
 Notes on SDK behavior:
-- `client.model()` downloads/verifies the model bundle (~56 MB) on first launch and caches it locally afterwards.
-- Keep `TajweedSdkRunner` / `TajweedClient` and `TajweedModel` as app-level singletons (do not re-create per screen or take); only open/close `TajweedSession` per recording take.
-- On **Windows & Linux**, the C SDK has no microphone (`model.listen()` throws `runtime_unsupported`): capture 16 kHz PCM with `AudioProcessor` and call `runner.pushAudio(...)` / `session.push(...)`.
-- On **Web**, both `AudioProcessor` (`model.session()`) and `model.listen()` work; ensure your Content-Security-Policy and Service Worker do not block `quranlab_tajweedformer`'s cross-origin loader, worker, or model requests.
+- **Process singleton:** `TajweedClient.create(key)` is idempotent for the same key (even across hot restarts). Keep `client` and `model` alive at app scope rather than recreating per screen.
+- **Built-in microphone (`model.listen()`):** Handles permissions, interruptions, route changes, and backgrounding on Android, iOS, and Web. On Windows/Linux, `model.listen()` throws `TajweedErrorCode.runtimeUnsupported` because the C SDK has no microphone — pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`TajweedRecorder().start(model)`) or push PCM into `model.session()`.
+- **On Web:** Ensure your Content-Security-Policy and Service Worker do not block `quranlab_tajweedformer`'s cross-origin loader, worker, or model requests. Copy [`doc/web/sw.js`](web/sw.js) as a ready-to-use COOP/COEP + cross-origin passthrough template if your host needs it.
+- **No API key yet?** You can still import [`package:quran_tarteel/scoring.dart`](../lib/scoring.dart) with `QuranRepository.loadBundled()` / `QuranRepository.fromJsonString(...)` and feed `QuranScorer` from any `TranscriptionResult` stream.
 
 ---
 
@@ -60,9 +37,8 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 final client = await TajweedClient.create(apiKey);
 final model = await client.model();
 
-// 2. Load words_phonemes.json into QuranRepository
-final jsonStr = await rootBundle.loadString('assets/model/words_phonemes.json');
-final repo = QuranRepository.fromJsonString(jsonStr);
+// 2. Load bundled words_phonemes.json into QuranRepository
+final repo = await QuranRepository.loadBundled();
 
 // 3. Configure and start QuranScorer
 final qalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(model);
@@ -130,12 +106,22 @@ If your app already creates `TajweedClient`, holds a `TajweedModel`, and starts 
    ```
 `TajweedSessionBinder` never disposes `model` or `client`, and `binder.finishAndFlush(session)` finishes the session cleanly and feeds final heads to `scorer`.
 
-### Mode C: Custom PCM Audio Input (`AudioProcessor` / `Pcm16StreamNormalizer` -> `model.session()`)
-Use `model.session()` instead of `model.listen()` when you supply audio yourself (WebRTC remote peer, custom recorder flags with `echoCancel: false` / `autoGain: false` / `noiseSuppress: false`, file chunks):
+### Mode C: Custom PCM or Raw Audio Input (`model.session()` + `pumpPcm16`)
+Use `model.listen()` by default on Android, iOS, and Web. Only switch to `model.session()` when:
+- Capturing on Windows or Linux (`TajweedRecorder` from `quranlab_tajweedformer_record` wraps `model.session()` + `pumpPcm16` for standard desktop capture), or
+- Supplying a custom `AudioRecorder` / audio pipeline (e.g., requesting Android's unprocessed mic source, software muting while reciting playback plays, or coexisting with a WebRTC call).
+
+> **Important for Raw Model Input (Disable Solo DSP Flags):**
+> TajweedFormer V4 grades fine acoustic cues (Madd vowel length, Qalqalah burst release, Ghunnah nasality, and consonant place). If you capture PCM manually with `package:record`, **keep hardware/OS speech DSP disabled** in solo recitation (`autoGain: false`, `echoCancel: false`, `noiseSuppress: false`) so AGC/NS/AEC do not distort vowel tails or suppress weak consonants:
+> - `record_android`'s `AudioEffectsManager` explicitly sets Android `AutomaticGainControl`, `AcousticEchoCanceler`, and `NoiseSuppressor` `.enabled` from those three booleans.
+> - On Android, `RecordConfig.androidConfig` defaults to `AndroidAudioSource.defaultSource`; if a device's OEM HAL still applies processing on `defaultSource`, set `AndroidRecordConfig(audioSource: AndroidAudioSource.unprocessed)` (or switch to `voiceCommunication` / `speakerphone: true` only while sharing the mic with an active WebRTC call).
+> - Note: `TajweedRecorder` in `quranlab_tajweedformer_record` uses a fixed `const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1)` (where `autoGain`, `echoCancel`, `noiseSuppress` default to `false`, and `androidConfig` is default). Use `AudioRecorder` directly below whenever you need custom `androidConfig` / `iosConfig`, software playback muting, or WebRTC call toggling.
 
 ```dart
-final audio = AudioProcessor();
-if (!await audio.hasPermission()) return;
+import 'dart:async';
+
+import 'package:quranlab_tajweedformer_record/quranlab_tajweedformer_record.dart';
+import 'package:record/record.dart';
 
 final session = await model.session(
   options: const TajweedSessionOptions(
@@ -145,25 +131,31 @@ final session = await model.session(
 );
 await binder.attach(session);
 
-await audio.start(
-  onChunk: (Float32List chunk, bool isFinal) {
-    session.push(chunk);
-  },
+final recorder = AudioRecorder();
+final stream = await recorder.startStream(
+  const RecordConfig(
+    encoder: AudioEncoder.pcm16bits,
+    sampleRate: 16000,
+    numChannels: 1,
+    // Keep speech DSP off in solo mode so TajweedFormer receives raw acoustic frames:
+    autoGain: false,
+    echoCancel: false,
+    noiseSuppress: false,
+    androidConfig: AndroidRecordConfig(
+      audioSource: AndroidAudioSource.unprocessed,
+      manageBluetooth: false,
+    ),
+  ),
 );
 
+// pumpPcm16 (from quranlab_tajweedformer_record) handles odd-byte carry & Int16LE framing
+// and pushes directly into session.pushInt16 (or pass your own Float32List/Int16List to push/pushInt16):
+unawaited(pumpPcm16(stream, session.pushInt16));
+
 // Stop:
-await audio.stop();
+await recorder.stop();
 await binder.finishAndFlush(session);
 ```
-
-If you already receive raw `Uint8List` PCM-16LE packets from another source, use `Pcm16StreamNormalizer` directly:
-```dart
-final normalizer = Pcm16StreamNormalizer();
-// Inside packet callback:
-final Float32List? samples = normalizer.push(pcm16LeBytes);
-if (samples != null) session.push(samples);
-```
-`Pcm16StreamNormalizer` safely handles odd-length byte boundaries across packets and scales `int16` to `[-1.0, 1.0]`.
 
 ### Mode D: Model Output Only (ASR Tokens & Neural Scores Without Quran Alignment)
 Use `TajweedTakeDecoder` directly when you only want phonetic text, token timestamps, `qalqalahScore`, `confScore`, and `altProbs`:
@@ -287,5 +279,49 @@ Every failure condition raises a typed `QuranTarteelException(code, [cause])`:
 | `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null`, or `requireValidatedQalqalahTau(model)` finds no `'validated'` threshold. |
 | `missingAcousticHead` | `log_probs` is missing, or `requireQalqalahHead: true` and `attr_qalqalah` is missing / `classes < 3` / invalid `frameMs`. |
 | `isolateStartTimeout` | Background alignment isolate did not complete startup handshake within 10 seconds. |
+| `microphonePermissionDenied` | Legacy enum code available for app-level microphone permission errors (`model.listen()` throws `TajweedErrorCode.microphoneDenied`). |
 
 Repository loading guard: calling `repo.loadJsonString(...)` / `loadJsonMap(...)` twice throws `StateError` unless `forceReload: true`.
+
+---
+
+## 6. Download Resilience, Device Checks & Switching to a Fallback ASR Model
+
+`quranlab_tajweedformer` (`^4.1.0`) handles downloads, verification, retries, backup failover, and hardware attestation natively — handle `TajweedError` directly in `catch`:
+
+- **Downloads, slow links, and network cuts:**
+  - `client.prefetch()` / `client.model()` downloads are **resumable** (inside a single call and across app restarts) and use whatever network is available.
+  - The native/C SDK retries broken/stalled (30s) transfers internally (up to 5 times with growing backoff) and switches to backup CDN/API servers automatically before throwing `TajweedErrorCode.downloadFailed` or `TajweedErrorCode.needsConnection` (with `e.cause?.needs == TajweedErrorCause.needsModel` or `TajweedErrorCause.needsLease`).
+  - Every file is checked against a signed manifest via SHA-256 (`checksumMismatch`, `signatureInvalid`, `modelInvalid`). If local files are corrupted, call `await client.removeModels()` and call `client.model()` again.
+
+- **Device compatibility, attestation & switching to a fallback ASR model:**
+  - `quranlab_tajweedformer` automatically falls back from NPU/Neural Engine to CPU internally (`TajweedBackendStage.demoted`).
+  - Handle `TajweedError` directly to inspect `e.code`, `e.message`, `e.fix`, `e.docs`, and `e.cause`:
+
+```dart
+try {
+  final model = await client.model(onProgress: updateUi);
+} on TajweedError catch (e) {
+  switch (e.code) {
+    case TajweedErrorCode.checksumMismatch:
+    case TajweedErrorCode.signatureInvalid:
+    case TajweedErrorCode.modelInvalid:
+    case TajweedErrorCode.modelMissing:
+      await client.removeModels();
+      // Retry client.model() cleanly
+    case TajweedErrorCode.runtimeUnsupported:
+    case TajweedErrorCode.modelIncompatible:
+    case TajweedErrorCode.serverRejected:
+    case TajweedErrorCode.engineFailed:
+      // Device, attestation, OS/ABI, or engine unsupported/refused here;
+      // switch cleanly to an alternative ASR model and feed QuranScorer directly:
+      fallbackAsrStream.listen(scorer.feedTranscript);
+    case TajweedErrorCode.needsConnection:
+    case TajweedErrorCode.downloadFailed:
+    case TajweedErrorCode.networkNotPermitted:
+      // Show e.message / e.fix (e.cause?.needs == TajweedErrorCause.needsModel or needsLease)
+    default:
+      // Show e.message / e.fix (e.g. invalidKey, sdkTooOld)
+  }
+}
+```

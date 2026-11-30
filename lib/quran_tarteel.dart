@@ -10,9 +10,7 @@ import 'src/sdk_bridge.dart';
 
 export 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 export 'scoring.dart';
-export 'src/audio_processor.dart' show AudioProcessor, Pcm16StreamNormalizer;
 export 'src/sdk_bridge.dart';
-export 'src/sdk_runner.dart' show TajweedSdkRunner;
 
 /// Lightweight binder connecting an open [TajweedSession] directly to [QuranScorer]
 /// without owning `TajweedClient`, `TajweedModel`, or hiding SDK errors.

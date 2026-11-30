@@ -1,18 +1,45 @@
 // lib/src/reference/quran_repository.dart
 // Strict in-memory Surah/Ayah reference cache decoded directly from `words_phonemes.json`.
 
+import 'package:flutter/services.dart' show AssetBundle, rootBundle;
+
 import '../core_types.dart';
 import 'words_phonemes_loader.dart';
 
 /// Strict in-memory cache of Surah/Ayah phonetic words and Tajweed rules decoded
 /// directly from `words_phonemes.json`.
 class QuranRepository {
+  /// Package asset path of the bundled `words_phonemes.json` phonetic reference.
+  static const String bundledAssetPath =
+      'packages/quran_tarteel/assets/words_phonemes.json';
+
   List<List<QuranVerse>>? _surahs;
 
   final Map<int, List<ContinuousQuranWord>> _surahWordsCache = {};
   final Map<int, Map<int, int>> _ayahStartWordIndexCache = {};
 
   QuranRepository();
+
+  /// Loads the bundled `words_phonemes.json` asset shipped inside `quran_tarteel`
+  /// and returns a ready-to-use [QuranRepository].
+  static Future<QuranRepository> loadBundled({
+    AssetBundle? bundle,
+    String assetKey = bundledAssetPath,
+  }) async {
+    final repo = QuranRepository();
+    await repo.loadAsset(bundle: bundle, assetKey: assetKey);
+    return repo;
+  }
+
+  /// Loads `words_phonemes.json` from [assetKey] (defaults to [bundledAssetPath])
+  /// into this repository instance.
+  Future<void> loadAsset({
+    AssetBundle? bundle,
+    String assetKey = bundledAssetPath,
+  }) async {
+    final jsonString = await (bundle ?? rootBundle).loadString(assetKey);
+    loadJsonString(jsonString);
+  }
 
   /// Constructs a repository and immediately loads [jsonString].
   factory QuranRepository.fromJsonString(String jsonString) {
