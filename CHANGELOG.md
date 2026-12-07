@@ -8,7 +8,7 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
-## Unreleased
+## 1.1.0
 
 * **Scoped Voice Search (`VoiceSearchController`):** Added optional `ayahFilter` (`bool Function(int surah, int ayah)?`) and `minLength` (`int`) parameters to `processRealtime(...)` (default `minLength = 6`) and `stopSearch(...)` (default `minLength = 4`, clamped to `>= 1`), filtering candidates by `(surah, ayah)` before `bestPerAyah`, `maxCandidates`, and `isUnique` ranking while preserving identical default behavior when omitted.
 * **Hands-Free Per-Page Documentation:** Added [`doc/HANDS_FREE_PAGE_REANCHOR.md`](doc/HANDS_FREE_PAGE_REANCHOR.md) and updated [`README.md`](README.md), [`doc/README.md`](doc/README.md), [`doc/VOICE_SEARCH_AND_REANCHOR.md`](doc/VOICE_SEARCH_AND_REANCHOR.md), and [`doc/API_GUIDE.md`](doc/API_GUIDE.md) so developers and AI agents can cleanly wire page-scoped hands-free recitation + `QuranScorer` handoff without coupling Mushaf page layouts into `quran_tarteel`.

@@ -69,6 +69,7 @@ void main() {
 
       controller.enableDebugLogs = true;
       await controller.stopSearch('لaهuحaد');
+      await Future<void>.delayed(Duration.zero);
       expect(logs, isNotEmpty);
       expect(logs.single.tag, 'VoiceSearch');
       expect(logs.single.message, contains('Matched'));
