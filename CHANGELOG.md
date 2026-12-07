@@ -8,6 +8,10 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
+## 1.1.1
+
+* **Flutter Web (`dart2js`) Compatibility:** Fixed `Unsupported operation: Uint64List not supported on the web` in `findNearMatches` (`lib/src/search/fuzzy_matcher.dart`) by falling back to the `Int32List`-based DP matcher on JS targets while keeping 64-bit Myers bit-parallel search on Dart VM and Wasm. Resolves silent Web failures in `VoiceSearchController` (including `ignorePrefixes` and `PageAnchor`-style hands-free discovery) and `AutoReanchorFinder`.
+
 ## 1.1.0
 
 * **Scoped Voice Search (`VoiceSearchController`):** Added optional `ayahFilter` (`bool Function(int surah, int ayah)?`) and `minLength` (`int`) parameters to `processRealtime(...)` (default `minLength = 6`) and `stopSearch(...)` (default `minLength = 4`, clamped to `>= 1`), filtering candidates by `(surah, ayah)` before `bestPerAyah`, `maxCandidates`, and `isUnique` ranking while preserving identical default behavior when omitted.

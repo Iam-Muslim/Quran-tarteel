@@ -12,15 +12,16 @@ class FuzzyMatch {
 }
 
 /// Finds all occurrences of [query] in [text] with Levenshtein distance <= [maxDist].
-/// Uses Gene Myers' 64-bit Bit-Parallel algorithm for queries up to 64 chars,
-/// with DP for longer queries.
+/// Uses Gene Myers' 64-bit Bit-Parallel algorithm for queries up to 64 chars
+/// on 64-bit targets, falling back to DP on JS web (`dart2js`, where
+/// `Uint64List` and 64-bit bitwise operations are unsupported) and for >64 chars.
 List<FuzzyMatch> findNearMatches(String query, String text, int maxDist) {
   final int n = query.length;
   final int m = text.length;
 
   if (n == 0 || m == 0 || maxDist < 0) return const [];
 
-  if (n <= 64) {
+  if (n <= 64 && !identical(0, 0.0)) {
     return _bitParallelSearch(query, text, maxDist);
   }
   return _dpSearch(query, text, maxDist);

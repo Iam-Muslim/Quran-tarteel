@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/scoring.dart';
+import 'package:quran_tarteel/src/search/fuzzy_matcher.dart';
 
 const String _searchJson = '''
 {
@@ -158,6 +159,29 @@ void main() {
       expect(await controller.stopSearch('', minLength: 0), isNull);
 
       controller.dispose();
+    });
+  });
+
+  group('findNearMatches', () {
+    test('handles exact, fuzzy, empty, and >64-char queries safely', () {
+      expect(findNearMatches('', 'abc', 1), isEmpty);
+      expect(findNearMatches('abc', '', 1), isEmpty);
+      expect(findNearMatches('abc', 'abc', -1), isEmpty);
+
+      final exact = findNearMatches('لaهuحaد', 'xxلaهuحaدyy', 0);
+      expect(exact.length, 1);
+      expect(exact.single.start, 2);
+      expect(exact.single.end, 9);
+      expect(exact.single.dist, 0);
+
+      final sub = findNearMatches('لaهuحaد', 'xxلaهiحaدyy', 1);
+      expect(sub.length, 1);
+      expect(sub.single.dist, 1);
+
+      final longQuery = List.filled(65, 'ا').join();
+      final longHits = findNearMatches(longQuery, 'بب$longQueryتت', 1);
+      expect(longHits.length, 1);
+      expect(longHits.single.dist, 0);
     });
   });
 }
