@@ -76,5 +76,87 @@ void main() {
       await sub.cancel();
       controller.dispose();
     });
+
+    test('ayahFilter scopes candidates and disambiguates cross-surah repeats',
+        () async {
+      const multiJson = '''
+{
+  "1:1": [
+    {"p": "اlم"}
+  ],
+  "1:2": [
+    {"p": "ذaلiكa"},
+    {"p": "كiتaبu"}
+  ],
+  "2:1": [
+    {"p": "اlم"}
+  ],
+  "2:2": [
+    {"p": "ذaلiكa"},
+    {"p": "كiتaبu"}
+  ]
+}
+''';
+      final repo = QuranRepository.fromJsonString(multiJson);
+      final controller = VoiceSearchController(repository: repo);
+      await controller.preloadIndex();
+
+      // Unscoped search sees both 1:2 and 2:2 with dist=0 -> not unique.
+      final globalHit = await controller.processRealtime('ذaلiكaكiتaبu');
+      expect(globalHit, isNull); // processRealtime returns non-null only if isUnique
+      expect(controller.currentResult?.candidates.length, 2);
+      expect(controller.currentResult?.isUnique, isFalse);
+
+      // Scoped to Surah 1 (e.g. active Mushaf page): unique match!
+      final scopedHit = await controller.processRealtime(
+        'ذaلiكaكiتaبu',
+        ayahFilter: (surah, ayah) => surah == 1,
+      );
+      expect(scopedHit, isNotNull);
+      expect(scopedHit!.isUnique, isTrue);
+      expect(scopedHit.topMatch?.surah, 1);
+      expect(scopedHit.topMatch?.ayah, 2);
+
+      // Default minLength (6 for processRealtime, 4 for stopSearch) ignores 3-char 'اlم';
+      // overriding minLength allows matching short verses cleanly without touching defaults.
+      expect(
+        await controller.processRealtime(
+          'اlم',
+          ayahFilter: (surah, ayah) => surah == 1,
+        ),
+        isNull,
+      );
+      final shortRealtimeHit = await controller.processRealtime(
+        'اlم',
+        minLength: 2,
+        errorRatio: 0.0,
+        ayahFilter: (surah, ayah) => surah == 1,
+      );
+      expect(shortRealtimeHit, isNotNull);
+      expect(shortRealtimeHit!.topMatch?.surah, 1);
+      expect(shortRealtimeHit.topMatch?.ayah, 1);
+
+      expect(
+        await controller.stopSearch(
+          'اlم',
+          ayahFilter: (surah, ayah) => surah == 1,
+        ),
+        isNull,
+      );
+      final shortStopHit = await controller.stopSearch(
+        'اlم',
+        minLength: 2,
+        errorRatio: 0.0,
+        ayahFilter: (surah, ayah) => surah == 1,
+      );
+      expect(shortStopHit, isNotNull);
+      expect(shortStopHit!.topMatch?.surah, 1);
+      expect(shortStopHit.topMatch?.ayah, 1);
+
+      // Clamping minLength <= 0 to >= 1 prevents empty queries.
+      expect(await controller.stopSearch('', minLength: 0), isNull);
+
+      controller.dispose();
+    });
   });
 }

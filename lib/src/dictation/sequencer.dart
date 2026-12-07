@@ -62,20 +62,24 @@ class DictationSequencer {
     onEvent(DebugLogEvent(QuranTarteelLog(level, tag, build())));
   }
 
-  void updateConfig(TrackerConfig newConfig) {
-    config = newConfig;
+  void _rebuildTajweedEngine() {
     _tajweedEngine = TajweedEngine(
       config: config.tajweed,
       recitationSpeed: config.recitationSpeed,
+      onDebugLog: config.enableDebugLogs
+          ? (msg) => _log(() => msg, tag: 'Tajweed')
+          : null,
     );
+  }
+
+  void updateConfig(TrackerConfig newConfig) {
+    config = newConfig;
+    _rebuildTajweedEngine();
   }
 
   void updateTajweedConfig(TajweedConfig newTajweedConfig) {
     config = config.copyWith(tajweed: newTajweedConfig);
-    _tajweedEngine = TajweedEngine(
-      config: config.tajweed,
-      recitationSpeed: config.recitationSpeed,
-    );
+    _rebuildTajweedEngine();
   }
 
   bool handleCommand(IsolateCommand command) {
@@ -285,14 +289,9 @@ class DictationSequencer {
           break;
         }
 
-        final bool isLastInAyah =
-            (w + 1 >= wordCount) ||
-            (ayahs.isNotEmpty &&
-                w + 1 < ayahs.length &&
-                ayahs[w] > 0 &&
-                ayahs[w + 1] != ayahs[w]);
+        final bool isLastInSurah = w + 1 >= wordCount;
 
-        if (skip > 0 && !isLastInAyah) {
+        if (skip > 0 && !isLastInSurah) {
           final int nextStart = wordBoundaries[w + 1];
           final int nextEnd = (w + 2 < wordBoundaries.length)
               ? wordBoundaries[w + 2]

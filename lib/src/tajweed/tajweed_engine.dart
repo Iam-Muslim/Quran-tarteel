@@ -371,10 +371,12 @@ class HeldFrontierShield {
 class TajweedEngine {
   final TajweedConfig config;
   final RecitationSpeed recitationSpeed;
+  final void Function(String message)? onDebugLog;
 
   const TajweedEngine({
     this.config = const TajweedConfig(),
     this.recitationSpeed = RecitationSpeed.normal,
+    this.onDebugLog,
   });
 
   List<PhoneticSpan> buildWordSpans({
@@ -416,6 +418,13 @@ class TajweedEngine {
             end < wordRefEnd &&
             end < fullPhonemes.length &&
             PhoneticSymbols.isVowelChar(fullPhonemes.codeUnitAt(end));
+
+        if (suppressedByWaslVowel && config.checkQalqalah) {
+          onDebugLog?.call(
+            'Qalqalah skipped (wasl-vowel) span="$refText" '
+            'nextChar="${fullPhonemes[end]}"',
+          );
+        }
 
         final bool isActiveQalqalah = rawQalqalah && !suppressedByWaslVowel;
         spans.add(
@@ -722,10 +731,20 @@ class TajweedEngine {
     final TajweedRule rule = span.rule is QalqalahRule
         ? span.rule!
         : QalqalahRule(span.qalqalahLevel);
-    // Tau from calibration.json per context (c16_l64 is the default context).
-    const double effectiveTau = 0.2646;
+    // Default tau for TajweedFormer V4 4.0.0 c16_l64; callers pass the loaded
+    // model's calibrated threshold via TajweedConfig.qalqalahTau.
+    const double defaultQalqalahTau = 0.2646;
+    final double effectiveTau = config.qalqalahTau ?? defaultQalqalahTau;
+    final bool passed = spanAcoustics.qalqalahScore >= effectiveTau;
 
-    if (spanAcoustics.qalqalahScore < effectiveTau) {
+    onDebugLog?.call(
+      'Qalqalah span="${span.refText}" pred="$predText" '
+      'lvl=${span.qalqalahLevel} '
+      'score=${spanAcoustics.qalqalahScore.toStringAsFixed(4)} '
+      'tau=${effectiveTau.toStringAsFixed(4)} pass=$passed',
+    );
+
+    if (!passed) {
       return ReciterError(
         errorType: ErrorCategory.tajweed,
         speechErrorType: SpeechErrorType.replace,

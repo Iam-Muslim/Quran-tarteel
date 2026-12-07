@@ -59,8 +59,10 @@ class TajweedTakeDecoder {
   }
 
   /// Resolves the Qalqalah threshold from [calibration] for [context] and
-  /// optional [preset], supporting both `thresholds.<preset>` and the shipped
-  /// `preset_tau.<preset>` / `tau` fields, or returns `null` when unavailable.
+  /// optional [preset], reading `contexts.<ctx>.qalqalah.{preset_tau,tau}`
+  /// (used in TajweedFormer V4 4.0.0 and 4.1.x `calibration.json`) with
+  /// fallback to `contexts.<ctx>.sites.qalqalah.{thresholds,preset_tau,tau}`,
+  /// or returns `null` when unavailable.
   static double? resolveQalqalahTauFromCalibration(
     TajweedCalibration calibration, {
     required String context,
@@ -68,6 +70,41 @@ class TajweedTakeDecoder {
   }) {
     if (context.isEmpty) return null;
     final String? resolvedPreset = preset ?? calibration.defaultPreset;
+
+    double? readQalqalahBlock(List<String> basePath) {
+      if (resolvedPreset != null) {
+        final Object? presetTau = calibration.value(<String>[
+          ...basePath,
+          'preset_tau',
+          resolvedPreset,
+        ]);
+        if (presetTau is num) return presetTau.toDouble();
+
+        final Object? threshTau = calibration.value(<String>[
+          ...basePath,
+          'thresholds',
+          resolvedPreset,
+        ]);
+        if (threshTau is num) return threshTau.toDouble();
+      }
+
+      final bool hasPresetMap =
+          calibration.value(<String>[...basePath, 'preset_tau']) is Map ||
+          calibration.value(<String>[...basePath, 'thresholds']) is Map;
+      if (preset != null && hasPresetMap) {
+        return null;
+      }
+
+      final Object? directTau = calibration.value(<String>[...basePath, 'tau']);
+      return directTau is num ? directTau.toDouble() : null;
+    }
+
+    final Object? directBlock =
+        calibration.value(<String>['contexts', context, 'qalqalah']);
+    if (directBlock is Map) {
+      return readQalqalahBlock(<String>['contexts', context, 'qalqalah']);
+    }
+
     if (resolvedPreset != null) {
       final double? standard = calibration.threshold(
         context,
@@ -75,37 +112,11 @@ class TajweedTakeDecoder {
         resolvedPreset,
       );
       if (standard != null) return standard;
-
-      final Object? presetTau = calibration.value(<String>[
-        'contexts',
-        context,
-        'sites',
-        'qalqalah',
-        'preset_tau',
-        resolvedPreset,
-      ]);
-      if (presetTau is num) return presetTau.toDouble();
     }
 
-    final bool hasPresetMap = calibration.value(<String>[
-      'contexts',
-      context,
-      'sites',
-      'qalqalah',
-      'preset_tau',
-    ]) is Map;
-    if (preset != null && hasPresetMap) {
-      return null;
-    }
-
-    final Object? directTau = calibration.value(<String>[
-      'contexts',
-      context,
-      'sites',
-      'qalqalah',
-      'tau',
-    ]);
-    return directTau is num ? directTau.toDouble() : null;
+    return readQalqalahBlock(
+      <String>['contexts', context, 'sites', 'qalqalah'],
+    );
   }
 
   /// Resolves the Qalqalah threshold from `model.calibration`, or returns
@@ -276,8 +287,8 @@ class TajweedTakeDecoder {
     for (int i = 0; i < count; i++) {
       final token = decoded.tokens[i];
       tokenStrings[i] = token.name;
-      timestamps[i] = token.lastMs / 1000.0;
-      tokenDurations[i] = (token.lastMs - token.firstMs) / 1000.0;
+      timestamps[i] = (token.lastMs + baseFrameMs) / 1000.0;
+      tokenDurations[i] = (token.lastMs + baseFrameMs - token.firstMs) / 1000.0;
 
       final double qalScore =
           (qalqalahHead != null && _qalqalahFrameProbs.isNotEmpty)
@@ -376,8 +387,12 @@ class TajweedTakeDecoder {
     final TajweedToken token = tokens[tokenIndex];
     final int endFrame = (token.lastMs + baseFrameMs) ~/ frameMs;
 
+    bool hasWordBoundaryAfter = false;
     int nextStartFrame = frameProbs.length;
     for (int j = tokenIndex + 1; j < tokens.length; j++) {
+      if (tokens[j].name == '|') {
+        hasWordBoundaryAfter = true;
+      }
       if (PhoneticSymbols.isControlToken(tokens[j].name)) continue;
       nextStartFrame = tokens[j].firstMs ~/ frameMs;
       break;
@@ -385,26 +400,21 @@ class TajweedTakeDecoder {
 
     const int qalqalahWindowMs = 240;
     final int windowFrames = max(1, qalqalahWindowMs ~/ frameMs);
-    final int winStartMin = endFrame + 2;
-    if (winStartMin >= frameProbs.length) return 0.0;
+    final int winStart = endFrame + 2;
+    if (winStart >= frameProbs.length) return 0.0;
 
-    final int winStartMax =
-        max(winStartMin, min(nextStartFrame, endFrame + 2 + windowFrames));
-    final int lastValidStart =
-        min(winStartMax, max(winStartMin, frameProbs.length - windowFrames));
-
-    double bestMean = 0.0;
-    for (int st = winStartMin; st <= lastValidStart; st++) {
-      final int end = min(frameProbs.length, st + windowFrames);
-      if (end <= st) continue;
-      double sum = 0.0;
-      for (int f = st; f < end; f++) {
-        sum += frameProbs[f];
-      }
-      final double mean = sum / (end - st);
-      if (mean > bestMean) bestMean = mean;
+    int winEnd = min(frameProbs.length, winStart + windowFrames);
+    if (hasWordBoundaryAfter &&
+        nextStartFrame >= winStart + (windowFrames ~/ 2)) {
+      winEnd = min(winEnd, nextStartFrame);
     }
-    return bestMean;
+    if (winEnd <= winStart) return 0.0;
+
+    double sum = 0.0;
+    for (int f = winStart; f < winEnd; f++) {
+      sum += frameProbs[f];
+    }
+    return sum / windowFrames;
   }
 
   /// Extracts peak per-phoneme probabilities `[0.0, 1.0]` over [token]'s active

@@ -304,9 +304,62 @@ void main() {
     });
 
     test(
-        'resolveQalqalahTauFromCalibration reads preset_tau, tau, and thresholds',
+        'resolveQalqalahTauFromCalibration reads v4.0/v4.1 contexts.<ctx>.qalqalah and legacy sites fallback',
         () {
-      final cal = TajweedCalibration.internal('''
+      // Real TajweedFormer V4 calibration.json schema (both 4.0.0 and 4.1.x):
+      // qalqalah sits directly under contexts.<context>.qalqalah.
+      final calV41 = TajweedCalibration.internal('''
+{
+  "format": "quranlab.tajweed-calibration/1",
+  "model_id": "v4.1",
+  "default_context": "c16_l128",
+  "default_preset": "balanced",
+  "contexts": {
+    "c16_l128": {
+      "qalqalah": {
+        "status": "unverified",
+        "tau": 0.433,
+        "preset_tau": {
+          "strict": 0.433,
+          "balanced": 0.433
+        }
+      }
+    },
+    "c16_l64": {
+      "qalqalah": {
+        "status": "unverified",
+        "tau": 0.4428
+      }
+    }
+  }
+}
+''', '0' * 64);
+
+      expect(
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          calV41,
+          context: 'c16_l128',
+        ),
+        0.433,
+      );
+      expect(
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          calV41,
+          context: 'c16_l128',
+          preset: 'missing_preset',
+        ),
+        isNull,
+      );
+      expect(
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          calV41,
+          context: 'c16_l64',
+        ),
+        0.4428,
+      );
+
+      // Legacy / sites-nested calibration fixture fallback.
+      final calLegacy = TajweedCalibration.internal('''
 {
   "format": "quranlab.tajweed-calibration/1",
   "default_context": "c16_l64",
@@ -348,14 +401,14 @@ void main() {
 
       expect(
         TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
-          cal,
+          calLegacy,
           context: 'c16_l64',
         ),
         0.2646,
       );
       expect(
         TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
-          cal,
+          calLegacy,
           context: 'c16_l64',
           preset: 'missing_preset',
         ),
@@ -363,25 +416,240 @@ void main() {
       );
       expect(
         TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
-          cal,
+          calLegacy,
           context: 'c24_l256',
         ),
         0.2119,
       );
       expect(
         TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
-          cal,
+          calLegacy,
           context: 'c8_l64',
         ),
         0.2851,
       );
       expect(
         TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
-          cal,
+          calLegacy,
           context: 'unknown_ctx',
         ),
         isNull,
       );
+    });
+
+    test('TajweedEngine honors TajweedConfig.qalqalahTau when provided', () {
+      const span = PhoneticSpan(
+        refStart: 0,
+        refEnd: 1,
+        refText: 'ق',
+        baseChar: 'ق',
+        ruleType: TajweedRuleType.qalqalah,
+        rule: QalqalahRule(1),
+        isQalqalah: true,
+        qalqalahLevel: 1,
+      );
+      const acoustics = TokenNeuralAcoustics(
+        qalqalahScore: 0.35,
+        confScore: 0.99,
+      );
+
+      // Default fallback tau (0.2646): 0.35 passes.
+      const engineDefault = TajweedEngine(
+        config: TajweedConfig(),
+      );
+      final defaultErrors = engineDefault.evaluateSpan(
+        span: span,
+        predText: 'ق',
+        spanDuration: 0.10,
+        spanAcoustics: acoustics,
+        wordRefEnd: 1,
+      );
+      expect(defaultErrors, isEmpty);
+
+      // Model 4.1 calibrated tau (0.433): 0.35 is flagged as underheld qalqalah.
+      const engineV41 = TajweedEngine(
+        config: TajweedConfig(qalqalahTau: 0.433),
+      );
+      final v41Errors = engineV41.evaluateSpan(
+        span: span,
+        predText: 'ق',
+        spanDuration: 0.10,
+        spanAcoustics: acoustics,
+        wordRefEnd: 1,
+      );
+      expect(v41Errors, hasLength(1));
+      expect(v41Errors.single.expectedRule?.ruleType, TajweedRuleType.qalqalah);
+    });
+
+    test(
+        'extractTokenQalqalahScore stays inside [e+2, e+14) without next-word bleed or partial-tail inflation',
+        () {
+      final tokens = [
+        const TajweedToken(
+          id: 2,
+          name: 'د',
+          firstMs: 0,
+          peakMs: 0,
+          lastMs: 40,
+          confidence: 0.95,
+        ),
+        const TajweedToken(
+          id: 1,
+          name: '|',
+          firstMs: 40,
+          peakMs: 40,
+          lastMs: 40,
+          confidence: 1.0,
+        ),
+        const TajweedToken(
+          id: 3,
+          name: 'ل',
+          firstMs: 280,
+          peakMs: 280,
+          lastMs: 320,
+          confidence: 0.95,
+        ),
+      ];
+
+      // endFrame = (40+40)~/20 = 4, canonical window = [6, 18), next word starts at 14.
+      // Put strong burst ONLY after next word starts [14, 30) and zero in [6, 14).
+      final lateBurstProbs = List<double>.filled(32, 0.0);
+      for (int f = 14; f < 30; f++) {
+        lateBurstProbs[f] = 0.95;
+      }
+      final scoreNextWord = TajweedTakeDecoder.extractTokenQalqalahScore(
+        tokenIndex: 0,
+        tokens: tokens,
+        frameProbs: lateBurstProbs,
+        frameMs: 20,
+        baseFrameMs: 40,
+      );
+      expect(scoreNextWord, closeTo(0.0, 1e-6));
+
+      // Partial tail at chunk end: only 2 frames [6, 8) exist at 0.36 noise.
+      // Normalized by full 12-frame window => 0.72 / 12 = 0.06 (does not falsely pass tau=0.2646).
+      final partialTailProbs = List<double>.filled(8, 0.36);
+      final scorePartial = TajweedTakeDecoder.extractTokenQalqalahScore(
+        tokenIndex: 0,
+        tokens: tokens,
+        frameProbs: partialTailProbs,
+        frameMs: 20,
+        baseFrameMs: 40,
+      );
+      expect(scorePartial, closeTo(0.06, 1e-6));
+    });
+
+    test('resolveQalqalahTauFromCalibration reads thresholds inside contexts.<ctx>.qalqalah',
+        () {
+      final cal = TajweedCalibration.internal('''
+{
+  "format": "quranlab.tajweed-calibration/1",
+  "default_context": "c16_l64",
+  "default_preset": "balanced",
+  "contexts": {
+    "c16_l64": {
+      "qalqalah": {
+        "thresholds": {
+          "balanced": 0.3912
+        }
+      }
+    }
+  }
+}
+''', '0' * 64);
+
+      expect(
+        TajweedTakeDecoder.resolveQalqalahTauFromCalibration(
+          cal,
+          context: 'c16_l64',
+        ),
+        closeTo(0.3912, 1e-6),
+      );
+    });
+
+    test('TajweedEngine emits Qalqalah diagnostic logs when onDebugLog is provided',
+        () {
+      final logs = <String>[];
+      final engine = TajweedEngine(
+        config: const TajweedConfig(checkQalqalah: true, qalqalahTau: 0.433),
+        onDebugLog: logs.add,
+      );
+
+      final errs = engine.evaluateWordAlignments(
+        alignments: const [
+          PhonemeGroupAlignment(
+            refIdx: 0,
+            predIdx: 0,
+            opType: AlignmentOp.match,
+          ),
+        ],
+        fullPhonemes: 'د',
+        wordBoundaries: const [0, 1],
+        currentAsrText: 'د',
+        trackingTimestamps: const [0.48],
+        trackingAcoustics: const [TokenNeuralAcoustics(qalqalahScore: 0.18)],
+        charTokenIndices: const [0],
+        tokenDurations: const [0.04],
+        tokenStarts: const [0.0],
+        tokenEnds: const [0.04],
+        startWordId: 0,
+        nextWordId: 1,
+        expectedWordRules: const [
+          WordTajweedRule(
+            ruleId: 8,
+            goldenLen: 0,
+            qalqalahExpected: 2,
+          ),
+        ],
+        charRuleClasses: const [1],
+      );
+
+      expect(errs[0], hasLength(1));
+      expect(
+        logs.any((l) => l.contains('score=0.1800') && l.contains('tau=0.4330') && l.contains('pass=false')),
+        isTrue,
+      );
+
+      logs.clear();
+      final waslErrs = engine.evaluateWordAlignments(
+        alignments: const [
+          PhonemeGroupAlignment(
+            refIdx: 0,
+            predIdx: 0,
+            opType: AlignmentOp.match,
+          ),
+          PhonemeGroupAlignment(
+            refIdx: 1,
+            predIdx: 1,
+            opType: AlignmentOp.match,
+          ),
+        ],
+        fullPhonemes: 'دu',
+        wordBoundaries: const [0, 2],
+        currentAsrText: 'دu',
+        trackingTimestamps: const [0.04, 0.48],
+        trackingAcoustics: const [
+          TokenNeuralAcoustics(qalqalahScore: 0.05),
+          TokenNeuralAcoustics(),
+        ],
+        charTokenIndices: const [0, 1],
+        tokenDurations: const [0.04, 0.04],
+        tokenStarts: const [0.0, 0.04],
+        tokenEnds: const [0.04, 0.08],
+        startWordId: 0,
+        nextWordId: 1,
+        expectedWordRules: const [
+          WordTajweedRule(
+            ruleId: 8,
+            goldenLen: 0,
+            qalqalahExpected: 2,
+          ),
+        ],
+        charRuleClasses: const [1, 0],
+      );
+
+      expect(waslErrs, isEmpty);
+      expect(logs.any((l) => l.contains('wasl-vowel')), isTrue);
     });
   });
 

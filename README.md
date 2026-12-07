@@ -19,7 +19,7 @@
 - **Recitation Tracking (`QuranScorer`):** Aligns streaming ASR phoneme emissions against `words_phonemes.json` in a background worker (`Isolate` on IO, async stream on Web), supporting within-surah word/ayah targeting (`setTarget`, `setTargetSurah`, `setTargetAyah`, `setTargetWord`, `jumpToWord`), pronunciation variants, and word skipping up to `maxSkipWords`.
 - **Deterministic Tajweed Grading (`TajweedEngine`):** Evaluates Madd (`1..7`), Qalqalah (`8`), Shaddah (`9`), Ghunnah (`10`), letter substitutions/deletions, and harakat (`checkTashkeel`) using active SDK heads (`log_probs`, `attr_qalqalah`, `conf`), bidirectional CTC blank attribution (`SpanDurationCalculator`), and streaming commit protection (`HeldFrontierShield`).
 - **Auto-Reanchor (`AutoReanchorFinder`):** When enabled (`TrackerConfig.enableAutoReanchor`), recovers lost position by scanning strictly forward in the active Surah once unconsumed ASR buffer hits `reanchorStallThreshold`, with Mutashabihat ambiguity rejection.
-- **Voice Search (`VoiceSearchController`):** Searches all 6,236 ayahs in a background isolate using 64-bit Myers bit-parallel fuzzy matching with optional prefix stripping (`A'udhu` / `Basmala`), adaptive error ratio, and uniqueness scoring.
+- **Voice Search (`VoiceSearchController`):** Searches all 6,236 ayahs in a background isolate using 64-bit Myers bit-parallel fuzzy matching with optional prefix stripping (`A'udhu` / `Basmala`), adaptive error ratio, uniqueness scoring, and optional per-call scoping (`ayahFilter`, `minLength`) for hands-free Mushaf page tracking.
 - **Zero UI / Zero Swallowed Errors:** Emits typed structural events (`WordMatchedEvent`, `AutoReanchorEvent`, `VoiceSearchResult`) and propagates SDK/validation errors explicitly via `QuranTarteelException`.
 
 ---
@@ -143,6 +143,8 @@ search.onSearchResult.listen((VoiceSearchResult? result) {
 });
 ```
 
+> **Hands-free Mushaf page mode?** Pass `ayahFilter: (surah, ayah) => ...` (and lower `minLength` on final `stopSearch` when page-scoped) to restrict matching to the active page before `isUnique` ranking, then hand off into `QuranScorer` — see **[doc/HANDS_FREE_PAGE_REANCHOR.md](doc/HANDS_FREE_PAGE_REANCHOR.md)**.
+
 ---
 
 ## Documentation
@@ -150,7 +152,8 @@ search.onSearchResult.listen((VoiceSearchResult? result) {
 - **[Documentation Index & Architecture](doc/README.md)**
 - **[API, SDK Wiring & Configuration](doc/API_GUIDE.md)** — Official `TajweedClient` -> `TajweedModel` -> `TajweedSession` wiring, `TajweedSessionBinder`, `TajweedTakeDecoder`, custom/raw PCM (`model.session()`, Android DSP flags, `pumpPcm16`), `TrackerConfig` / `MatchingPolicy`, SDK error codes (`TajweedError`), and `QuranTarteelException`.
 - **[Web Service Worker Template](doc/web/sw.js)** — Ready-to-copy COOP/COEP + cross-origin CDN passthrough Service Worker for Flutter Web.
-- **[Voice Search & Auto-Reanchor](doc/VOICE_SEARCH_AND_REANCHOR.md)** — Fuzzy index, `VoiceSearchController` API, uniqueness scoring, and forward stall recovery.
+- **[Voice Search & Auto-Reanchor](doc/VOICE_SEARCH_AND_REANCHOR.md)** — Fuzzy index, `VoiceSearchController` API (`ayahFilter`, `minLength`), uniqueness scoring, and forward stall recovery.
+- **[Hands-Free Per-Page Auto-Reanchor](doc/HANDS_FREE_PAGE_REANCHOR.md)** — Developer & AI-agent blueprint for hands-free Mushaf page tracking (`ayahFilter` + `minLength` + `QuranScorer` handoff) while keeping `quran_tarteel` Mushaf-layout-agnostic.
 - **[Tajweed Rules & Grading](doc/TAJWEED_RULES_AND_GRADING.md)** — `words_phonemes.json` rule taxonomy (`1..11`), `TajweedConfig`, `RecitationSpeed` duration tables, `SpanDurationCalculator`, `HeldFrontierShield`, Qalqalah burst scoring, and `ReciterError` interpretation.
 
 ---
@@ -158,7 +161,7 @@ search.onSearchResult.listen((VoiceSearchResult? result) {
 ## Requirements
 
 1. **QuranLab API Key** (`qlk_v1_...` from [sdk.quranlab.ai](https://sdk.quranlab.ai)) — Apps key for Android/iOS, Web key for Web, Desktop key for Windows/Linux.
-2. **Platform configuration** for `quranlab_tajweedformer` (`^4.1.0`):
+2. **Platform configuration** for `quranlab_tajweedformer` (`^4.2.0`):
    - **Android:** `minSdk >= 26`
    - **iOS:** iOS 15+, `NSMicrophoneUsageDescription` in `Info.plist`, Swift Package Manager enabled, and simulator `EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`
    - **Windows:** Windows 10+ x64, Visual Studio C++ tools; unpackaged apps pass `TajweedClientOptions(appId: '...')` and pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) or `model.session()` (the C SDK has no built-in microphone).

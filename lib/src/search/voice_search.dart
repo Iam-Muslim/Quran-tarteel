@@ -280,6 +280,7 @@ class VoiceSearchController {
   Future<void>? _loadFuture;
   bool _isSearching = false;
   String? _queuedText;
+  bool Function(int surah, int ayah)? _queuedAyahFilter;
   int _sessionEpoch = 0;
 
   VoiceSearchController({
@@ -353,6 +354,7 @@ class VoiceSearchController {
     _sessionEpoch++;
     _emitResult(null);
     _queuedText = null;
+    _queuedAyahFilter = null;
     _isSearching = false;
   }
 
@@ -362,25 +364,35 @@ class VoiceSearchController {
     await preloadIndex();
   }
 
+  /// Normalizes [text] using the loaded phonetic mask and returns it if it
+  /// reaches at least [minLength] (clamped to `>= 1`), or `null` otherwise.
+  String? _normalizeAndCheckMinLength(String text, int minLength) {
+    final mask = _search?.coreCodeMask;
+    if (_search == null || mask == null) {
+      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
+    }
+    final normText = PhoneticSearch.normalizeQuery(text, coreCodeMask: mask);
+    final int effectiveMinLength = max(1, minLength);
+    return normText.length < effectiveMinLength ? null : normText;
+  }
+
+  /// Searches [partialText] in real time, optionally restricting candidate
+  /// ayahs via [ayahFilter] (evaluated on `(surah, ayah)` before uniqueness and
+  /// `maxCandidates` ranking) and requiring at least [minLength] normalized
+  /// phoneme characters (clamped to `>= 1`).
   Future<VoiceSearchResult?> processRealtime(
     String partialText, {
     double errorRatio = 0.20,
     int minLength = 6,
     int maxCandidates = 8,
+    bool Function(int surah, int ayah)? ayahFilter,
   }) async {
-    final mask = _search?.coreCodeMask;
-    if (_search == null || mask == null) {
-      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
-    }
-
-    final normText = PhoneticSearch.normalizeQuery(
-      partialText,
-      coreCodeMask: mask,
-    );
-    if (normText.length < minLength) return null;
+    final normText = _normalizeAndCheckMinLength(partialText, minLength);
+    if (normText == null) return null;
 
     if (_isSearching) {
       _queuedText = normText;
+      _queuedAyahFilter = ayahFilter;
       return null;
     }
 
@@ -390,6 +402,7 @@ class VoiceSearchController {
 
     try {
       String textToSearch = normText;
+      bool Function(int surah, int ayah)? activeFilter = ayahFilter;
 
       while (true) {
         if (_sessionEpoch != epoch) return null;
@@ -398,6 +411,7 @@ class VoiceSearchController {
           textToSearch,
           errorRatio: errorRatio,
           maxCandidates: maxCandidates,
+          ayahFilter: activeFilter,
         );
 
         if (_sessionEpoch != epoch) return null;
@@ -412,7 +426,9 @@ class VoiceSearchController {
 
         if (_queuedText != null) {
           textToSearch = _queuedText!;
+          activeFilter = _queuedAyahFilter;
           _queuedText = null;
+          _queuedAyahFilter = null;
         } else {
           break;
         }
@@ -424,24 +440,21 @@ class VoiceSearchController {
     return uniqueResult;
   }
 
+  /// Finalizes search on [finalAsrText], optionally restricting candidate ayahs
+  /// via [ayahFilter] (evaluated on `(surah, ayah)` before uniqueness and
+  /// `maxCandidates` ranking) and requiring at least [minLength] normalized
+  /// phoneme characters (clamped to `>= 1`).
   Future<VoiceSearchResult?> stopSearch(
     String finalAsrText, {
     double errorRatio = 0.22,
+    int minLength = 4,
     int maxCandidates = 8,
     bool requireUnique = false,
+    bool Function(int surah, int ayah)? ayahFilter,
   }) async {
-    final mask = _search?.coreCodeMask;
-    if (_search == null || mask == null) {
-      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
-    }
-
     final int epoch = _sessionEpoch;
-    final normText = PhoneticSearch.normalizeQuery(
-      finalAsrText,
-      coreCodeMask: mask,
-    );
-
-    if (normText.length < 4) {
+    final normText = _normalizeAndCheckMinLength(finalAsrText, minLength);
+    if (normText == null) {
       _emitResult(null);
       return null;
     }
@@ -450,6 +463,7 @@ class VoiceSearchController {
       normText,
       errorRatio: errorRatio,
       maxCandidates: maxCandidates,
+      ayahFilter: ayahFilter,
     );
 
     if (_sessionEpoch != epoch) return null;
@@ -474,18 +488,25 @@ class VoiceSearchController {
     return baseRatio.clamp(0.20, 0.25);
   }
 
+  Future<List<PhonemesSearchResult>> _searchFiltered(
+    String query,
+    double ratio,
+    bool Function(int surah, int ayah)? ayahFilter,
+  ) async {
+    final matches = await _search!.searchIsolated(query, errorRatio: ratio);
+    if (ayahFilter == null || matches.isEmpty) return matches;
+    return [
+      for (final m in matches)
+        if (ayahFilter(m.mid.surahIdx, m.mid.ayahIdx)) m,
+    ];
+  }
+
   Future<VoiceSearchResult?> _executeSearch(
-    String text, {
+    String normText, {
     required double errorRatio,
     required int maxCandidates,
+    bool Function(int surah, int ayah)? ayahFilter,
   }) async {
-    final mask = _search!.coreCodeMask!;
-    final String normText = PhoneticSearch.normalizeQuery(
-      text,
-      coreCodeMask: mask,
-    );
-    final int qLen = normText.length;
-    if (qLen < 4) return null;
 
     String textToSearch = normText;
     final prefixes = _normalizedPrefixes;
@@ -510,11 +531,11 @@ class VoiceSearchController {
         : errorRatio;
 
     List<PhonemesSearchResult> rawMatches =
-        await _search!.searchIsolated(textToSearch, errorRatio: effectiveRatio);
+        await _searchFiltered(textToSearch, effectiveRatio, ayahFilter);
 
     if (rawMatches.isEmpty && textToSearch != normText) {
       rawMatches =
-          await _search!.searchIsolated(normText, errorRatio: effectiveRatio);
+          await _searchFiltered(normText, effectiveRatio, ayahFilter);
     }
 
     if (allowSuffixFallback && rawMatches.isEmpty && searchLen >= 12) {
@@ -530,7 +551,7 @@ class VoiceSearchController {
               ? _adaptiveErrorRatio(suffix.length, baseRatio: errorRatio)
               : errorRatio;
           final suffixMatches =
-              await _search!.searchIsolated(suffix, errorRatio: sufRatio);
+              await _searchFiltered(suffix, sufRatio, ayahFilter);
           if (suffixMatches.isNotEmpty) {
             rawMatches = suffixMatches;
             break;
@@ -624,7 +645,7 @@ class VoiceSearchController {
     );
 
     return VoiceSearchResult(
-      queryText: text,
+      queryText: normText,
       candidates: candidates,
       isUnique: isUnique,
       topMatch: candidates.first,

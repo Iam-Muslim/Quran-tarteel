@@ -2,7 +2,7 @@
 
 ## 1. Using `quranlab_tajweedformer` Directly (No Wrapper Layer)
 
-`quranlab_tajweedformer` (`^4.1.0`) is designed around four standard calls that `quran_tarteel` re-exports directly:
+`quranlab_tajweedformer` (`^4.2.0`) is designed around four standard calls that `quran_tarteel` re-exports directly:
 
 ```dart
 final client = await TajweedClient.create(
@@ -235,6 +235,7 @@ Fields:
 - `enableAutoReanchor` (`bool`, default `false`): Enables forward recovery when dictation stalls.
 - `reanchorStallThreshold` (`int`, default `100`): Minimum unconsumed phonetic chars before auto-reanchor probes.
 - `reanchor` (`ReanchorPolicy`): Fine-grained query window and ambiguity thresholds.
+- For initial hands-free Mushaf page entry, multi-Surah pages, backward page jumps, or short-verse lookup (outside single-Surah forward recovery), pair `QuranScorer` with scoped `VoiceSearchController` (`ayahFilter` & `minLength`) — see **[Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md)** and **[Hands-Free Per-Page Auto-Reanchor](HANDS_FREE_PAGE_REANCHOR.md)**.
 - `tajweed` (`TajweedConfig`): Per-rule toggles and `qalqalahTau`.
 
 ### `MatchingPolicy` Defaults by `MatchingStrictness`

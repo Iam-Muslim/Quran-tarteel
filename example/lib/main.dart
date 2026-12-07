@@ -212,7 +212,11 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
       final scorer = QuranScorer(
         repository: _repository,
         isTajweed: true,
-        config: const TrackerConfig(),
+        config: TrackerConfig(
+          tajweed: TajweedConfig(
+            qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
+          ),
+        ),
       );
       await scorer.initialize();
       scorer.setTargetAyah(_currentSurah, _activeAyah);

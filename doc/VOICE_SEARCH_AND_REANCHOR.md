@@ -60,8 +60,8 @@ final finalResult = await search.stopSearch(lastText, requireUnique: false);
 | `ignorePrefixes` | `const []` | Normalized once during `preloadIndex()`. If query length `> 18` and a prefix fuzzy-matches near index `0..3` (distance `<= 15%`, clamped `1..4`), searches the remaining suffix first (falls back to full query if no match). |
 | `useAdaptiveErrorRatio` | `false` | Overrides `errorRatio` by normalized query length: `< 16` -> `0.15`, `< 28` -> `0.20`, `>= 28` -> `errorRatio.clamp(0.20, 0.25)`. |
 | `allowSuffixFallback` | `false` | If query length `>= 12` yields 0 matches, retries substrings starting at `25%`, `45%`, and `65%` of the query (requiring suffix length `>= 8`). |
-| `processRealtime(...)` | `errorRatio = 0.20`, `minLength = 6`, `maxCandidates = 8` | Coalesces concurrent queries (`_queuedText`) so main thread never queues stale searches; returns early once `isUnique` becomes `true`. |
-| `stopSearch(...)` | `errorRatio = 0.22`, `maxCandidates = 8`, `requireUnique = false` | Minimum normalized length `4`; if `requireUnique: true` and ambiguous, returns `null` (while still updating `onSearchResult`). |
+| `processRealtime(...)` | `errorRatio = 0.20`, `minLength = 6`, `maxCandidates = 8`, `ayahFilter` | Coalesces concurrent queries (`_queuedText` / `_queuedAyahFilter`) so main thread never queues stale searches; requires at least `max(1, minLength)` normalized chars; returns early once `isUnique` becomes `true`. |
+| `stopSearch(...)` | `errorRatio = 0.22`, `minLength = 4`, `maxCandidates = 8`, `requireUnique = false`, `ayahFilter` | Requires at least `max(1, minLength)` normalized chars (clamped, clears result to `null` if shorter); if `requireUnique: true` and ambiguous, returns `null` (while still updating `onSearchResult`). |
 
 ### `VoiceSearchResult` & `AyahSearchMatch`
 
@@ -76,7 +76,16 @@ final finalResult = await search.stopSearch(lastText, requireUnique: false);
   - `startWordIdx`, `endWordIdx`
   - `distance` (edit distance), `score` (`(1.0 - distance / searchLen).clamp(0.0, 1.0)`), `textPhoneme`
 
-Lifecycle: call `search.clear()` between queries and `search.dispose()` when done to kill the search isolate.
+### Scoped Search (`ayahFilter` & `minLength`)
+
+Both `processRealtime(...)` and `stopSearch(...)` accept two optional parameters while keeping full backwards compatibility when omitted:
+
+- **`bool Function(int surah, int ayah)? ayahFilter`:** Evaluated on `(m.mid.surahIdx, m.mid.ayahIdx)` **before** per-ayah deduplication (`bestPerAyah`), `maxCandidates` truncation, and `isUnique` calculation. This lets Mushaf apps restrict matching to the active page or Surah set without external Mutashabihat diluting `isUnique`.
+- **`int minLength` (`6` on `processRealtime`, `4` on `stopSearch`):** Minimum normalized phoneme length required before querying (clamped via `max(1, minLength)`). Keep `>= 6` during streaming to suppress partial noise; lower to `2..3` on final `stopSearch` when `ayahFilter` is narrow (such as a single Mushaf page) to catch short Fawatih or 1–2 word utterances.
+
+For the complete Mushaf hands-free page workflow (mapping pages in the host app, same-page Mutashabihat handling, page-turn resets, and handing off into `QuranScorer`), see **[Hands-Free Per-Page Auto-Reanchor Guide](HANDS_FREE_PAGE_REANCHOR.md)**.
+
+Lifecycle: call `search.clear()` between queries (or on page turns) and `search.dispose()` when done to kill the search isolate.
 
 ---
 
@@ -132,3 +141,5 @@ When a jump succeeds:
 - `targetWordCursor` moves to `result.wordIndex` (so words between `oldCursor` and `newWordIndex` are jumped over without emitting `skipped` red errors for every intervening word).
 - Any previously committed marks at `>= targetWordCursor` are cleared so alignment resumes cleanly from the new anchor, and matching immediately continues from `asrCharAnchor += result.probeOffset`.
 - Listen to `scorer.onAutoReanchored` (`AutoReanchorEvent`) to jump your UI highlight/scroll state synchronously.
+
+> **Note — Scope of `AutoReanchorFinder` vs. `VoiceSearchController`:** `AutoReanchorFinder` only probes **strictly forward** inside the **active Surah** once `QuranScorer` has a target (`wordIndex > targetWordCursor`). For initial hands-free Mushaf page entry, multi-Surah pages, backward jumps on a page, or short-utterance finalization, pair `QuranScorer` with page-scoped `VoiceSearchController` (`ayahFilter` + `minLength`) as detailed in **[Hands-Free Per-Page Auto-Reanchor Guide](HANDS_FREE_PAGE_REANCHOR.md)**.

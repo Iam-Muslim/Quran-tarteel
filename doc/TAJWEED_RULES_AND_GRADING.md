@@ -72,9 +72,9 @@ Before committing `skip == 0` on non-final partial chunks, `DictationSequencer` 
 
 ### Qalqalah Burst Grading
 When `TajweedConfig.checkQalqalah` is `true` and a span has `isQalqalah`:
-- `TajweedConfig.qalqalahTau` **must** be set (otherwise `QuranTarteelErrorCode.missingCalibrationThreshold` is thrown).
-- Retrieve it from the SDK via `TajweedTakeDecoder.resolveValidatedQalqalahTau(model)` or `requireValidatedQalqalahTau(model)`.
-- Emits a `ReciterError` (`errorType: ErrorCategory.tajweed`, `expectedRule: QalqalahRule`) if `spanAcoustics.qalqalahScore < qalqalahTau`.
+- `TajweedConfig.qalqalahTau` sets the calibrated threshold (`0.2646` default fallback for V4 4.0.0 `c16_l64` when `null`).
+- Retrieve it from the loaded SDK model via `TajweedTakeDecoder.resolveValidatedQalqalahTau(model)` or `requireValidatedQalqalahTau(model)` (for example, model `4.1.x` uses `c16_l128` by default with `tau: 0.433`).
+- Emits a `ReciterError` (`errorType: ErrorCategory.tajweed`, `expectedRule: QalqalahRule`) if `spanAcoustics.qalqalahScore < effectiveTau`.
 
 ---
 
@@ -91,7 +91,7 @@ All checks default to `true`; `const TajweedConfig.none()` disables all 7 flags 
 | `checkQalqalah` | `true` | Neural burst grading via `attr_qalqalah` vs `qalqalahTau` on rule `8`. |
 | `checkLetterSwap` | `true` | Consonant deletion/replacement errors (`ErrorCategory.normal`) within matched words. |
 | `checkPlainLetters` | `true` | Duration overhold/underhold on non-tajweed `plainLetter` (`11`) spans. |
-| `qalqalahTau` | `null` | Calibrated `attr_qalqalah` threshold; required if `checkQalqalah` hits an active Qalqalah site. |
+| `qalqalahTau` | `null` | Calibrated `attr_qalqalah` threshold from `model.calibration`; falls back to `0.2646` when `null`. |
 
 ---
 

@@ -1,5 +1,5 @@
 // lib/quran_tarteel.dart
-// Direct bridge between quranlab_tajweedformer SDK 4.1+ and pure-Dart Quran scoring/search.
+// Direct bridge between quranlab_tajweedformer SDK 4.2+ and pure-Dart Quran scoring/search.
 
 import 'dart:async';
 
