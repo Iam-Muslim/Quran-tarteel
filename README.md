@@ -1,14 +1,15 @@
-<div align="center">
+
 
 <sub>وما اسالكم عليه من اجر ان اجري الا على رب العالمين • الحمد لله رب العالمين • بفضل الله و برحمته</sub>
 
 <br />
-
 <a href="https://github.com/yayaiu6/Real-Time-Quran-recitation-tracker-System">
   <img width="2400" alt="quran_tarteel — Real-time Quran word matching and optional Tajweed engine powered by QuranLab" src="https://github.com/user-attachments/assets/1f180486-a4a0-43ab-b70d-913140d30b51" />
 </a>
 
 <br />
+
+<div align="center">
 
 # Quran Tarteel — ترتيل القرآن
 
