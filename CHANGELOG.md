@@ -8,6 +8,10 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
+## 1.2.0
+
+* **Documentation & README Refresh:** Updated `README.md` with the new banner, QuranLab model attribution, and improved presentation for Flutter & Dart developers.
+
 ## 1.1.2
 
 * **TajweedFormer & Record SDK Sync (`^4.2.1`):** Updated `quranlab_tajweedformer` dependency constraint to `^4.2.1` (bringing Android SDK `4.1.1`'s 60s `MicBacklog` capture buffering so slow devices no longer drop mic audio during `model.listen()`, plus `4.2.0`'s non-disruptive background model updates, 30s `reportRecited` window, signed-clock C SDK fixes, and `model.reference.words()` / `crossAyah()` / `names()` exports), and updated docs for `quranlab_tajweedformer_record` `4.2.1` / `record` `7.2.0`.
