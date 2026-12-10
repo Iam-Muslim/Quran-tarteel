@@ -18,7 +18,7 @@ A fast, deterministic **word matching & alignment engine** with **optional real-
 
 [![Powered by QuranLab](https://img.shields.io/badge/Models-QuranLab%20TajweedFormer%20V4-2D6A4F?style=flat-square)](https://huggingface.co/Quran-Lab/tajweedformer-v4)
 [![Full Example App](https://img.shields.io/badge/Example-Tarteel%20Tracker%20App-1E3A5F?style=flat-square)](https://github.com/yayaiu6/Real-Time-Quran-recitation-tracker-System)
-[![License](https://img.shields.io/badge/License-%D9%84%D9%88%D8%AC%D9%87%20%D8%A7%D9%84%D9%84%D9%87%20%D8%AA%D8%B9%D8%A7%D9%84%D9%89-466957?style=flat-square)](#-license-لوجه-الله-تعالى)
+[![License](https://img.shields.io/badge/License-Free%20%26%20Non--Commercial-466957?style=flat-square)](#-license-لوجه-الله-تعالى)
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Web-33453B?style=flat-square)](#-platform--audio-setup)
 
 <p>
@@ -29,7 +29,7 @@ A fast, deterministic **word matching & alignment engine** with **optional real-
   <a href="doc/API_GUIDE.md">API Guide</a>
 </p>
 
-<sub>Dedicated solely for the sake of Allah (<code>لوجه الله تعالى</code>) — free and non-commercial.</sub>
+<sub>Dedicated solely for the sake of Allah (<code>لوجه الله تعالى</code>) </sub>
 
 </div>
 
