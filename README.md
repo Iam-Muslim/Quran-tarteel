@@ -13,7 +13,7 @@
 
 # Quran Tarteel — ترتيل القرآن
 
-**Build a Tarteel-style Quran recitation app in Flutter & Dart — powered solely by [QuranLab](https://quranlab.ai) on-device models.**
+**Build a Tarteel-style Quran recitation app in Flutter & Dart — by [QuranLab](https://quranlab.ai) on-device models.**
 
 A fast, deterministic **word matching & alignment engine** with **optional real-time Tajweed checking** (**Tashkeel**, **Madd**, **Ghunnah**, **Shaddah**, and **Qalqalah**) — plus auto-reanchor and voice search across all 6,236 ayahs.
 
