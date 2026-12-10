@@ -5,7 +5,7 @@
 <br />
 
 <a href="https://github.com/yayaiu6/Real-Time-Quran-recitation-tracker-System">
-  <img width="2400" height="1180" alt="quran_tarteel — Real-time Quran word matching and optional Tajweed engine powered by QuranLab" src="https://github.com/user-attachments/assets/8a4989fd-4179-4bd9-b623-db9fcc0413d5" />
+  <img width="2400" alt="quran_tarteel — Real-time Quran word matching and optional Tajweed engine powered by QuranLab" src="https://github.com/user-attachments/assets/1f180486-a4a0-43ab-b70d-913140d30b51" />
 </a>
 
 <br />
@@ -18,7 +18,6 @@ A fast, deterministic **word matching & alignment engine** with **optional real-
 
 [![Powered by QuranLab](https://img.shields.io/badge/Models-QuranLab%20TajweedFormer%20V4-2D6A4F?style=flat-square)](https://huggingface.co/Quran-Lab/tajweedformer-v4)
 [![Full Example App](https://img.shields.io/badge/Example-Tarteel%20Tracker%20App-1E3A5F?style=flat-square)](https://github.com/yayaiu6/Real-Time-Quran-recitation-tracker-System)
-[![License](https://img.shields.io/badge/License-Free%20%26%20Non--Commercial-466957?style=flat-square)](#-license-لوجه-الله-تعالى)
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Web-33453B?style=flat-square)](#-platform--audio-setup)
 
 <p>
