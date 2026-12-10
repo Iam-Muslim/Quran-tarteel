@@ -2,7 +2,7 @@
 
 ## 1. Using `quranlab_tajweedformer` Directly (No Wrapper Layer)
 
-`quranlab_tajweedformer` (`^4.2.0`) is designed around four standard calls that `quran_tarteel` re-exports directly:
+`quranlab_tajweedformer` (`^4.2.1`) is designed around four standard calls that `quran_tarteel` re-exports directly:
 
 ```dart
 final client = await TajweedClient.create(
@@ -18,7 +18,7 @@ final model = await client.model(
 
 Notes on SDK behavior:
 - **Process singleton:** `TajweedClient.create(key)` is idempotent for the same key (even across hot restarts). Keep `client` and `model` alive at app scope rather than recreating per screen.
-- **Built-in microphone (`model.listen()`):** Handles permissions, interruptions, route changes, and backgrounding on Android, iOS, and Web. On Windows/Linux, `model.listen()` throws `TajweedErrorCode.runtimeUnsupported` because the C SDK has no microphone — pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`TajweedRecorder().start(model)`) or push PCM into `model.session()`.
+- **Built-in microphone (`model.listen()`):** Handles permissions, interruptions, route changes, and backgrounding on Android (with a 60s capture backlog in Android SDK 4.1.1+ so slow devices never lose audio), iOS, and Web. On Windows/Linux, `model.listen()` throws `TajweedErrorCode.runtimeUnsupported` because the C SDK has no microphone — pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`^4.2.1`) (`TajweedRecorder().start(model)`) or push PCM into `model.session()`.
 - **On Web:** Ensure your Content-Security-Policy and Service Worker do not block `quranlab_tajweedformer`'s cross-origin loader, worker, or model requests. Copy [`doc/web/sw.js`](web/sw.js) as a ready-to-use COOP/COEP + cross-origin passthrough template if your host needs it.
 - **No API key yet?** You can still import [`package:quran_tarteel/scoring.dart`](../lib/scoring.dart) with `QuranRepository.loadBundled()` / `QuranRepository.fromJsonString(...)` and feed `QuranScorer` from any `TranscriptionResult` stream.
 
@@ -115,7 +115,7 @@ Use `model.listen()` by default on Android, iOS, and Web. Only switch to `model.
 > TajweedFormer V4 grades fine acoustic cues (Madd vowel length, Qalqalah burst release, Ghunnah nasality, and consonant place). If you capture PCM manually with `package:record`, **keep hardware/OS speech DSP disabled** in solo recitation (`autoGain: false`, `echoCancel: false`, `noiseSuppress: false`) so AGC/NS/AEC do not distort vowel tails or suppress weak consonants:
 > - `record_android`'s `AudioEffectsManager` explicitly sets Android `AutomaticGainControl`, `AcousticEchoCanceler`, and `NoiseSuppressor` `.enabled` from those three booleans.
 > - On Android, `RecordConfig.androidConfig` defaults to `AndroidAudioSource.defaultSource`; if a device's OEM HAL still applies processing on `defaultSource`, set `AndroidRecordConfig(audioSource: AndroidAudioSource.unprocessed)` (or switch to `voiceCommunication` / `speakerphone: true` only while sharing the mic with an active WebRTC call).
-> - Note: `TajweedRecorder` in `quranlab_tajweedformer_record` uses a fixed `const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1)` (where `autoGain`, `echoCancel`, `noiseSuppress` default to `false`, and `androidConfig` is default). Use `AudioRecorder` directly below whenever you need custom `androidConfig` / `iosConfig`, software playback muting, or WebRTC call toggling.
+> - Note: `TajweedRecorder` in `quranlab_tajweedformer_record` (`^4.2.1`, over `record ^7.2.0`) uses a fixed `const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1)` (where `autoGain`, `echoCancel`, `noiseSuppress` default to `false`, `audioRouteChange` defaults to `AudioRouteChangeMode.pause`, and `androidConfig` is default) and `pumpPcm16` buffers backpressure cleanly without dropping captured chunks when `session.pushInt16` waits. Use `AudioRecorder` directly below whenever you need custom `androidConfig` / `iosConfig` / `audioRouteChange`, software playback muting, or WebRTC call toggling.
 
 ```dart
 import 'dart:async';
@@ -280,7 +280,6 @@ Every failure condition raises a typed `QuranTarteelException(code, [cause])`:
 | `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null`, or `requireValidatedQalqalahTau(model)` finds no `'validated'` threshold. |
 | `missingAcousticHead` | `log_probs` is missing, or `requireQalqalahHead: true` and `attr_qalqalah` is missing / `classes < 3` / invalid `frameMs`. |
 | `isolateStartTimeout` | Background alignment isolate did not complete startup handshake within 10 seconds. |
-| `microphonePermissionDenied` | Legacy enum code available for app-level microphone permission errors (`model.listen()` throws `TajweedErrorCode.microphoneDenied`). |
 
 Repository loading guard: calling `repo.loadJsonString(...)` / `loadJsonMap(...)` twice throws `StateError` unless `forceReload: true`.
 
@@ -288,7 +287,12 @@ Repository loading guard: calling `repo.loadJsonString(...)` / `loadJsonMap(...)
 
 ## 6. Download Resilience, Device Checks & Switching to a Fallback ASR Model
 
-`quranlab_tajweedformer` (`^4.1.0`) handles downloads, verification, retries, backup failover, and hardware attestation natively — handle `TajweedError` directly in `catch`:
+`quranlab_tajweedformer` (`^4.2.1`) handles downloads, verification, retries, backup failover, background model updates, and hardware attestation natively — handle `TajweedError` directly in `catch`:
+
+- **Non-disruptive updates, reference pack & session reporting (`4.2.0+`):**
+  - Newer model builds download beside the active one, run an on-device trial, and only become active on a subsequent `client.model()` call after `model.close()` or app restart.
+  - `session.reportRecited(...)` reports where the learner recited: reporting during the take or within 30 seconds after it ends avoids a redundant SDK ayah search.
+  - `model.reference` (`fetch()`, `words()`, `crossAyah()`, `names()`) exposes Quran Lab's raw reference pack when needed, while `QuranRepository.loadBundled()` continues to power `quran_tarteel`'s `1..11` rule taxonomy and word alignment.
 
 - **Downloads, slow links, and network cuts:**
   - `client.prefetch()` / `client.model()` downloads are **resumable** (inside a single call and across app restarts) and use whatever network is available.

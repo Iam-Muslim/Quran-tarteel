@@ -8,6 +8,11 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
+## 1.1.2
+
+* **TajweedFormer & Record SDK Sync (`^4.2.1`):** Updated `quranlab_tajweedformer` dependency constraint to `^4.2.1` (bringing Android SDK `4.1.1`'s 60s `MicBacklog` capture buffering so slow devices no longer drop mic audio during `model.listen()`, plus `4.2.0`'s non-disruptive background model updates, 30s `reportRecited` window, signed-clock C SDK fixes, and `model.reference.words()` / `crossAyah()` / `names()` exports), and updated docs for `quranlab_tajweedformer_record` `4.2.1` / `record` `7.2.0`.
+* **Cleanup & Example Fixes:** Removed unused legacy `QuranTarteelErrorCode.microphonePermissionDenied`, fixed `example/lib/main.dart` stop fallback (avoiding `session.finish()` after `session.cancel()`), and ensured `example/android/app/build.gradle.kts` enforces `minSdk >= 26`.
+
 ## 1.1.1
 
 * **Flutter Web (`dart2js`) Compatibility:** Fixed `Unsupported operation: Uint64List not supported on the web` in `findNearMatches` (`lib/src/search/fuzzy_matcher.dart`) by falling back to the `Int32List`-based DP matcher on JS targets while keeping 64-bit Myers bit-parallel search on Dart VM and Wasm. Resolves silent Web failures in `VoiceSearchController` (including `ignorePrefixes` and `PageAnchor`-style hands-free discovery) and `AutoReanchorFinder`.

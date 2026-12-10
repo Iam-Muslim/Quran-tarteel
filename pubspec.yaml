@@ -1,6 +1,6 @@
 name: quran_tarteel
 description: Real-time on-device Quran recitation tracking, dynamic DTW word alignment, and deterministic Tajweed rule verification engine for Flutter powered by TajweedFormer V4.
-version: 1.1.1
+version: 1.1.2
 homepage: https://github.com/Iam-Muslim/Quran-tarteel
 repository: https://github.com/Iam-Muslim/Quran-tarteel
 issue_tracker: https://github.com/Iam-Muslim/Quran-tarteel/issues
@@ -27,7 +27,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  quranlab_tajweedformer: ^4.2.0
+  quranlab_tajweedformer: ^4.2.1
 
 dev_dependencies:
   flutter_test:

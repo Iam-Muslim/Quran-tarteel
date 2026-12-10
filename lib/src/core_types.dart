@@ -57,7 +57,6 @@ enum QuranTarteelErrorCode {
   missingCalibrationThreshold,
   missingAcousticHead,
   isolateStartTimeout,
-  microphonePermissionDenied,
 }
 
 class QuranTarteelException implements Exception {

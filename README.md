@@ -103,9 +103,9 @@ await binder.finishAndFlush(session);
 
 | Target Scenario | Recommended Setup |
 | :--- | :--- |
-| **Android / iOS** | Apps key (`qlk_v1_...`) + `model.listen()` + `TajweedSessionBinder`. |
+| **Android / iOS** | Apps key (`qlk_v1_...`) + `model.listen()` + `TajweedSessionBinder` (Android SDK 4.1.1+ keeps up to 60s of buffered mic audio when inference is slow). |
 | **Web** | Web key (`qlk_v1_...`) + `model.listen()`. Copy [`doc/web/sw.js`](doc/web/sw.js) if you need COOP/COEP + cross-origin CDN passthrough. |
-| **Desktop (Windows / Linux)** | Desktop key (`qlk_v1_...`) + `TajweedClientOptions(appId: '...')` on unpackaged Windows + [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`TajweedRecorder().start(model)` or custom `AudioRecorder` + `pumpPcm16(stream, session.pushInt16)`). |
+| **Desktop (Windows / Linux)** | Desktop key (`qlk_v1_...`) + `TajweedClientOptions(appId: '...')` on unpackaged Windows + [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`^4.2.1`, wrapping `record ^7.2.0`: `TajweedRecorder().start(model)` or custom `AudioRecorder` + `pumpPcm16(stream, session.pushInt16)`). |
 | **Custom Mic / Raw Audio / WebRTC Coexistence** | Custom `AudioRecorder().startStream(RecordConfig(..., autoGain: false, echoCancel: false, noiseSuppress: false))` -> `pumpPcm16(stream, session.pushInt16)`. Keep Android/iOS DSP flags `false` for solo recitation; see [doc/API_GUIDE.md](doc/API_GUIDE.md#mode-c-custom-pcm-or-raw-audio-input-modelsession--pumppcm16). |
 | **No QuranLab API Key Yet** | Prompt for a key or import [`package:quran_tarteel/scoring.dart`](lib/scoring.dart) with your own ASR `TranscriptionResult` stream. |
 
@@ -161,7 +161,7 @@ search.onSearchResult.listen((VoiceSearchResult? result) {
 ## Requirements
 
 1. **QuranLab API Key** (`qlk_v1_...` from [sdk.quranlab.ai](https://sdk.quranlab.ai)) — Apps key for Android/iOS, Web key for Web, Desktop key for Windows/Linux.
-2. **Platform configuration** for `quranlab_tajweedformer` (`^4.2.0`):
+2. **Platform configuration** for `quranlab_tajweedformer` (`^4.2.1`):
    - **Android:** `minSdk >= 26`
    - **iOS:** iOS 15+, `NSMicrophoneUsageDescription` in `Info.plist`, Swift Package Manager enabled, and simulator `EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`
    - **Windows:** Windows 10+ x64, Visual Studio C++ tools; unpackaged apps pass `TajweedClientOptions(appId: '...')` and pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) or `model.session()` (the C SDK has no built-in microphone).

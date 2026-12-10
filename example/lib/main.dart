@@ -1,6 +1,6 @@
 // example/lib/main.dart
 // Real-time Quran Recitation Tracking, Tajweed Verification & Voice Navigation Engine Demo
-// Powered by quran_tarteel (TajweedFormer V4 / Quran Lab SDK 4.0)
+// Powered by quran_tarteel (TajweedFormer V4 / Quran Lab SDK 4.2.1)
 
 import 'dart:async';
 import 'dart:convert';
@@ -390,12 +390,14 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
     _session = null;
     if (session != null) {
       if (binder != null) {
-        await binder.finishAndFlush(session).catchError((_) async {
-          await session.cancel();
-          return session.finish();
-        });
+        try {
+          await binder.finishAndFlush(session);
+        } catch (_) {
+          await session.cancel().catchError((_) {});
+          await binder.detach();
+        }
       } else {
-        await session.cancel();
+        await session.cancel().catchError((_) {});
       }
     }
     if (mounted) {
