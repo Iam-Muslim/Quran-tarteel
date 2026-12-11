@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/scoring.dart';
+import 'package:quran_tarteel/src/dictation/word_matcher.dart';
 
 /// Builds a minimal valid `words_phonemes.json` payload with 1 surah, 2 ayahs:
 /// Ayah 1: word 0 = "بiس", word 1 = "مaa" (Madd Normal ruleId=1 on 'aa')
@@ -263,6 +264,91 @@ void main() {
 
       await sub.cancel();
       scorer.dispose();
+    });
+
+    test('commits shortened Madd while letting TajweedEngine still flag it',
+        () async {
+      final repo = QuranRepository.fromJsonString(_syntheticJson);
+      final scorer = QuranScorer(
+        repository: repo,
+        config: TrackerConfig.easy(enableAutoReanchor: false),
+        isTajweed: true,
+      );
+      await scorer.initialize();
+      scorer.setTargetSurah(1);
+
+      final events = <WordMatchedEvent>[];
+      final sub = scorer.onWordEvaluated.listen(events.add);
+
+      // Word 1 has "مaa" (Madd Normal). Reciter shortens Madd to 1 short vowel ("مa", 0.04s).
+      // It should commit cleanly, and TajweedEngine still flags the underheld Madd.
+      scorer.feedTranscript(
+        const TranscriptionResult(
+          text: 'بiس مa لaهu',
+          isFinal: true,
+          tokens: ['ب', 'i', 'س', '|', 'م', 'a', '|', 'ل', 'a', 'ه', 'u'],
+          timestamps: [0.10, 0.16, 0.24, 0.28, 0.34, 0.40, 0.44, 0.48, 0.54, 0.60, 0.66],
+          durations: [0.06, 0.04, 0.06, 0.02, 0.06, 0.04, 0.02, 0.06, 0.04, 0.06, 0.04],
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(events.length, 3);
+      expect(events[1].wordInAyah, 1);
+      expect(events[1].verdict, WordEvaluationVerdict.tajweedWarning);
+
+      await sub.cancel();
+      scorer.dispose();
+    });
+
+    test('4-consonant word allows 1 low-conf slip while short word rejects it',
+        () {
+      final matcher = QuranDictationMatcher();
+      final cfg = TrackerConfig.easy();
+
+      // Terminal Madd omitted on 2-consonant word still matches (no maddQualityErrors veto).
+      final terminalMaddDrop = matcher.matchWord(
+        asrText: 'بaم',
+        asrTimestamps: const [0.1, 0.2, 0.3],
+        fullPhonemes: 'بaمaa',
+        refStart: 0,
+        refEnd: 'بaمaa'.length,
+        config: cfg,
+        isTajweed: true,
+      );
+      expect(terminalMaddDrop, isNotNull);
+
+      // 4-consonant word with 1 low-conf non-acoustic slip commits.
+      final fourConsMatch = matcher.matchWord(
+        asrText: 'لكiسaaبi',
+        asrTimestamps: List<double>.generate(8, (i) => 0.1 * (i + 1)),
+        fullPhonemes: 'لكiتaaبi',
+        refStart: 0,
+        refEnd: 'لكiتaaبi'.length,
+        config: cfg,
+        asrAcoustics: const [
+          TokenNeuralAcoustics(confScore: 0.9),
+          TokenNeuralAcoustics(confScore: 0.9),
+          TokenNeuralAcoustics(confScore: 0.9),
+          TokenNeuralAcoustics(confScore: 0.4), // low-conf slip
+          TokenNeuralAcoustics(confScore: 0.9),
+          TokenNeuralAcoustics(confScore: 0.9),
+          TokenNeuralAcoustics(confScore: 0.9),
+          TokenNeuralAcoustics(confScore: 0.9),
+        ],
+      );
+      expect(fourConsMatch, isNotNull);
+
+      // 3-consonant word with a consonant slip (no altProb) still rejects.
+      final threeConsReject = matcher.matchWord(
+        asrText: 'لaفu',
+        asrTimestamps: const [0.1, 0.2, 0.3, 0.4],
+        fullPhonemes: 'لaهu',
+        refStart: 0,
+        refEnd: 'لaهu'.length,
+        config: cfg,
+      );
+      expect(threeConsReject, isNull);
     });
   });
 }

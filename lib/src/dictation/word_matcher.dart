@@ -54,6 +54,15 @@ class PhoneticCostEngine {
     return true;
   }
 
+  static const double impossibleCost = 1e6;
+
+  static int vowelBit(int code) {
+    if (code == PhoneticSymbols.vowelACodeUnit) return 1;
+    if (code == PhoneticSymbols.vowelICodeUnit) return 2;
+    if (code == PhoneticSymbols.vowelUCodeUnit) return 4;
+    return 0;
+  }
+
   static double getSubstitutionCost(
     int asrCodeUnit,
     int refCodeUnit,
@@ -72,21 +81,19 @@ class PhoneticCostEngine {
       final bool asrMadd = PhoneticSymbols.isMaddLongVowel(asrText, asrIdx);
       final bool refMadd =
           PhoneticSymbols.isMaddLongVowel(fullPhonemes, refIdx);
-      if (!asrMadd && !refMadd) {
-        return acousticConfusionCost;
-      }
-      return 1.00;
+      // Madd vowel quality (aa / ii / uu) may shorten to a/i/u via deletion,
+      // but never swap to another vowel quality.
+      return (asrMadd || refMadd) ? impossibleCost : acousticConfusionCost;
     }
 
     if (asrAcoustics != null &&
         !PhoneticSymbols.isVowelChar(asrCodeUnit) &&
-        !PhoneticSymbols.isVowelChar(refCodeUnit)) {
-      if (asrAcoustics.probOf(refCodeUnit) >= minAltProb) {
-        return acousticConfusionCost;
-      }
+        !PhoneticSymbols.isVowelChar(refCodeUnit) &&
+        asrAcoustics.probOf(refCodeUnit) >= minAltProb) {
+      return acousticConfusionCost;
     }
 
-    return 1.00;
+    return impossibleCost;
   }
 
   static double getDeletionCost(
@@ -105,7 +112,9 @@ class PhoneticCostEngine {
     if (_isZeroCostMarker(code)) return 0.0;
 
     if (gRefIdx > refStart && code == fullPhonemes.codeUnitAt(gRefIdx - 1)) {
-      return acousticConfusionCost;
+      return PhoneticSymbols.isVowelChar(code)
+          ? acousticConfusionCost * 0.5
+          : acousticConfusionCost;
     }
 
     if (PhoneticSymbols.isTashkeelChar(fullPhonemes, gRefIdx)) {
@@ -142,30 +151,34 @@ class PhoneticCostEngine {
 }
 
 class _AlignedTraceSummary {
-  final int matchStart;
+  final int skippedLeadingConsonants;
   final int matchedConsonants;
   final int refConsonants;
-  final int acousticOverlapSubs;
-  final int nonAcousticConsSubs;
-  final int highConfNonAcousticConsSubs;
-  final int missingBaseConsonants;
+  final int acousticSubs;
+  final int missingConsonants;
+  final int insertedConsonants;
+  final bool hasNonAcousticSub;
+  final bool hasMaddQualityError;
   final bool deletedFirstConsonant;
   final bool deletedLastConsonant;
-  final int maddQualityErrors;
+  final bool consumedAllAsr;
+  final int matchStart;
   final List<double> timestamps;
   final List<PhonemeGroupAlignment> trace;
 
   const _AlignedTraceSummary({
-    required this.matchStart,
+    required this.skippedLeadingConsonants,
     required this.matchedConsonants,
     required this.refConsonants,
-    required this.acousticOverlapSubs,
-    required this.nonAcousticConsSubs,
-    required this.highConfNonAcousticConsSubs,
-    required this.missingBaseConsonants,
+    required this.acousticSubs,
+    required this.missingConsonants,
+    required this.insertedConsonants,
+    required this.hasNonAcousticSub,
+    required this.hasMaddQualityError,
     required this.deletedFirstConsonant,
     required this.deletedLastConsonant,
-    required this.maddQualityErrors,
+    required this.consumedAllAsr,
+    required this.matchStart,
     required this.timestamps,
     required this.trace,
   });
@@ -176,9 +189,11 @@ class QuranDictationMatcher {
   static const double _medialShortVowelWeight = 0.25;
   static const double _baseStructuralWeight = 1.0;
   static const double _minStructuralWeight = 1.0;
-  static const double _shortVowelInsertCap = 0.25;
+  static const double _shortVowelInsertCap = 0.35;
   static const double _shortWordMaxWeight = 2.75;
   static const double _mediumWordMaxWeight = 5.5;
+  static const int _shortWordMaxConsonants = 2;
+  static const int _mediumWordMaxConsonants = 4;
 
   Float64List _dp = Float64List(2048);
   Uint8List _bt = Uint8List(2048);
@@ -466,11 +481,11 @@ class QuranDictationMatcher {
     double? maxCostOverride,
   }) {
     if (maxCostOverride != null) return maxCostOverride;
-    if (refConsonants <= policy.shortWordMaxConsonants &&
+    if (refConsonants <= _shortWordMaxConsonants &&
         structWeight <= _shortWordMaxWeight) {
       return min(policy.defaultMaxPathCost, policy.shortWordPathCost);
     }
-    if (refConsonants <= policy.mediumWordMaxConsonants ||
+    if (refConsonants <= _mediumWordMaxConsonants ||
         structWeight <= _mediumWordMaxWeight) {
       return min(policy.defaultMaxPathCost, policy.mediumWordPathCost);
     }
@@ -498,16 +513,13 @@ class QuranDictationMatcher {
 
     int matchedConsonants = 0;
     int refConsonants = 0;
-    int acousticOverlapSubs = 0;
-    int nonAcousticConsSubs = 0;
-    int highConfNonAcousticConsSubs = 0;
-    int missingBaseConsonants = 0;
+    int acousticSubs = 0;
+    int missingConsonants = 0;
+    int insertedConsonants = 0;
+    bool hasNonAcousticSub = false;
+    bool hasMaddQualityError = false;
     bool deletedFirstConsonant = false;
     bool deletedLastConsonant = false;
-    int maddQualityErrors = 0;
-    int deletedTerminalMaddChars = 0;
-    bool hasTerminalDeletedMadd = false;
-    bool seenConsonantAfter = false;
 
     int firstBaseConsIdx = -1;
     int lastBaseConsIdx = -1;
@@ -520,15 +532,59 @@ class QuranDictationMatcher {
       }
     }
 
+    int activeMaddCode = -1;
+    int activeMaddEnd = -1;
+    int activeMaddMatched = 0;
+    bool activeMaddConflict = false;
+    int gapVowelMask = 0;
+
+    void flushMaddRun() {
+      if (activeMaddCode < 0) return;
+      if ((gapVowelMask & ~PhoneticCostEngine.vowelBit(activeMaddCode)) != 0) {
+        activeMaddConflict = true;
+      }
+      if (activeMaddMatched == 0 &&
+          (activeMaddEnd < refEnd || activeMaddConflict)) {
+        hasMaddQualityError = true;
+      }
+      activeMaddCode = -1;
+      activeMaddEnd = -1;
+      activeMaddMatched = 0;
+      activeMaddConflict = false;
+    }
+
+    void stepMaddRun({
+      required int gRef,
+      required int refCode,
+      required bool isMatchedSame,
+      required bool isWrongSub,
+    }) {
+      final bool isMadd = PhoneticSymbols.isMaddLongVowel(fullPhonemes, gRef);
+      if (!isMadd) {
+        flushMaddRun();
+        gapVowelMask = 0;
+        return;
+      }
+      if (activeMaddCode != refCode) {
+        flushMaddRun();
+        activeMaddCode = refCode;
+        activeMaddEnd = gRef + 1;
+        activeMaddMatched = 0;
+        activeMaddConflict = false;
+      }
+      if ((gapVowelMask & ~PhoneticCostEngine.vowelBit(refCode)) != 0) {
+        activeMaddConflict = true;
+      }
+      gapVowelMask = 0;
+      if (isMatchedSame) activeMaddMatched++;
+      if (isWrongSub) hasMaddQualityError = true;
+    }
+
     while (cj > 0) {
       final int gRef = refStart + cj - 1;
       final int refCode = fullPhonemes.codeUnitAt(gRef);
       final bool isZeroMarker = PhoneticCostEngine._isZeroCostMarker(refCode);
       final bool isVowel = PhoneticSymbols.isVowelChar(refCode);
-      final bool isRefMadd = PhoneticSymbols.isMaddLongVowel(
-        fullPhonemes,
-        gRef,
-      );
       final bool isRepeatInWord =
           gRef > refStart && refCode == fullPhonemes.codeUnitAt(gRef - 1);
 
@@ -536,16 +592,17 @@ class QuranDictationMatcher {
       if (isBaseConsonant) refConsonants++;
 
       if (ci == 0) {
-        if (!seenConsonantAfter && isRefMadd) {
-          deletedTerminalMaddChars++;
-          if (deletedTerminalMaddChars >= 2) hasTerminalDeletedMadd = true;
-        } else if (isBaseConsonant) {
-          deletedTerminalMaddChars = 0;
-          missingBaseConsonants++;
+        if (isBaseConsonant) {
+          missingConsonants++;
           if (gRef == firstBaseConsIdx) deletedFirstConsonant = true;
           if (gRef == lastBaseConsIdx) deletedLastConsonant = true;
-          seenConsonantAfter = true;
         }
+        stepMaddRun(
+          gRef: gRef,
+          refCode: refCode,
+          isMatchedSame: false,
+          isWrongSub: false,
+        );
         if (isTajweed) {
           rawTrace.add(
             PhonemeGroupAlignment(
@@ -562,7 +619,6 @@ class QuranDictationMatcher {
       final int op = bt[ci * stride + cj];
 
       if (op == 0) {
-        deletedTerminalMaddChars = 0;
         final int asrIdx = ci - 1;
         final int asrCode = asrText.codeUnitAt(asrIdx);
         final TokenNeuralAcoustics? tokenAcoustics =
@@ -581,25 +637,20 @@ class QuranDictationMatcher {
           config.minAltProbThreshold,
         );
 
-        final bool asrMadd = PhoneticSymbols.isMaddLongVowel(asrText, asrIdx);
-        if ((isRefMadd || asrMadd) && subCost >= 1.0) {
-          maddQualityErrors++;
+        if (subCost >= PhoneticCostEngine.impossibleCost) {
+          hasNonAcousticSub = true;
         }
 
-        if (isBaseConsonant) {
-          if (subCost < 1.0) {
-            matchedConsonants++;
-            if (subCost > 0.0) {
-              acousticOverlapSubs++;
-            }
-          } else {
-            nonAcousticConsSubs++;
-            final double? conf = tokenAcoustics?.confScore;
-            if (conf != null && conf >= config.policy.highConfidenceThreshold) {
-              highConfNonAcousticConsSubs++;
-            }
-          }
-          seenConsonantAfter = true;
+        stepMaddRun(
+          gRef: gRef,
+          refCode: refCode,
+          isMatchedSame: asrCode == refCode,
+          isWrongSub: asrCode != refCode,
+        );
+
+        if (isBaseConsonant && subCost < PhoneticCostEngine.impossibleCost) {
+          matchedConsonants++;
+          if (subCost > 0.0) acousticSubs++;
         }
 
         if (isTajweed) {
@@ -615,18 +666,17 @@ class QuranDictationMatcher {
         ci--;
         cj--;
       } else if (op == 1) {
-        if (!seenConsonantAfter && isRefMadd) {
-          deletedTerminalMaddChars++;
-          if (deletedTerminalMaddChars >= 2) hasTerminalDeletedMadd = true;
-        } else {
-          deletedTerminalMaddChars = 0;
-        }
         if (isBaseConsonant) {
-          missingBaseConsonants++;
+          missingConsonants++;
           if (gRef == firstBaseConsIdx) deletedFirstConsonant = true;
           if (gRef == lastBaseConsIdx) deletedLastConsonant = true;
-          seenConsonantAfter = true;
         }
+        stepMaddRun(
+          gRef: gRef,
+          refCode: refCode,
+          isMatchedSame: false,
+          isWrongSub: false,
+        );
         if (isTajweed) {
           rawTrace.add(
             PhonemeGroupAlignment(
@@ -638,35 +688,50 @@ class QuranDictationMatcher {
         }
         cj--;
       } else {
-        deletedTerminalMaddChars = 0;
+        final int insIdx = ci - 1;
+        final int insCode = asrText.codeUnitAt(insIdx);
+        gapVowelMask |= PhoneticCostEngine.vowelBit(insCode);
+        if (!PhoneticCostEngine._isZeroCostMarker(insCode) &&
+            !PhoneticSymbols.isVowelChar(insCode)) {
+          insertedConsonants++;
+        }
         if (isTajweed) {
           rawTrace.add(
             PhonemeGroupAlignment(
               opType: AlignmentOp.insert,
               refIdx: gRef,
-              predIdx: ci - 1,
+              predIdx: insIdx,
             ),
           );
         }
         ci--;
       }
     }
+    flushMaddRun();
 
-    if (hasTerminalDeletedMadd) {
-      maddQualityErrors++;
+    final int matchStart = ci.clamp(0, bestI);
+    int skippedLeadingConsonants = 0;
+    for (int k = 0; k < matchStart; k++) {
+      final int code = asrText.codeUnitAt(k);
+      if (!PhoneticCostEngine._isZeroCostMarker(code) &&
+          !PhoneticSymbols.isVowelChar(code)) {
+        skippedLeadingConsonants++;
+      }
     }
 
     return _AlignedTraceSummary(
-      matchStart: ci.clamp(0, bestI),
+      skippedLeadingConsonants: skippedLeadingConsonants,
       matchedConsonants: matchedConsonants,
       refConsonants: refConsonants,
-      acousticOverlapSubs: acousticOverlapSubs,
-      nonAcousticConsSubs: nonAcousticConsSubs,
-      highConfNonAcousticConsSubs: highConfNonAcousticConsSubs,
-      missingBaseConsonants: missingBaseConsonants,
+      acousticSubs: acousticSubs,
+      missingConsonants: missingConsonants,
+      insertedConsonants: insertedConsonants,
+      hasNonAcousticSub: hasNonAcousticSub,
+      hasMaddQualityError: hasMaddQualityError,
       deletedFirstConsonant: deletedFirstConsonant,
       deletedLastConsonant: deletedLastConsonant,
-      maddQualityErrors: maddQualityErrors,
+      consumedAllAsr: bestI >= asrText.length,
+      matchStart: matchStart,
       timestamps: ts.reversed.toList(),
       trace: isTajweed ? rawTrace.reversed.toList() : const [],
     );
@@ -676,52 +741,49 @@ class QuranDictationMatcher {
     required _AlignedTraceSummary summary,
     required MatchingPolicy policy,
   }) {
-    if (summary.maddQualityErrors > 0) return false;
+    if (summary.hasNonAcousticSub || summary.hasMaddQualityError) {
+      return false;
+    }
 
     final int refCons = summary.refConsonants;
     if (refCons <= 0) return true;
 
-    if (summary.matchStart > 0 && summary.deletedFirstConsonant) {
+    if (summary.skippedLeadingConsonants > 0 && summary.deletedFirstConsonant) {
       return false;
     }
 
-    if (summary.deletedLastConsonant) {
+    if (summary.deletedLastConsonant && summary.consumedAllAsr) {
       return false;
     }
 
-    if (policy.enforceAcousticOverlapLimit) {
-      final int allowed = refCons >= policy.minConsonantsForAcousticOverlap
-          ? policy.maxAcousticOverlapSubs
-          : 0;
-      if (summary.acousticOverlapSubs > allowed) {
+    if (summary.acousticSubs > 0) {
+      if (refCons < policy.minConsonantsForAcousticSub ||
+          summary.acousticSubs > policy.maxAcousticSubs) {
         return false;
       }
     }
 
-    if (summary.highConfNonAcousticConsSubs > 0) return false;
-
-    if (summary.nonAcousticConsSubs > 0) {
-      if (!policy.allowSingleLowConfSlipOnLongWords ||
-          refCons < policy.minLongWordConsonants ||
-          summary.nonAcousticConsSubs > policy.maxLowConfNonAcousticSubs ||
-          summary.missingBaseConsonants > 0) {
-        return false;
-      }
+    if (summary.missingConsonants > 0 && summary.insertedConsonants > 0) {
+      return false;
     }
 
-    final int maxMissing = (policy.allowMissingConsonantOnLongWords &&
-            refCons >= policy.minLongWordConsonants)
-        ? 1
+    final int maxInserted = refCons >= 4 ? 1 : 0;
+    if (summary.insertedConsonants > maxInserted) {
+      return false;
+    }
+
+    final int maxMissing = refCons >= policy.minConsonantsForDrop
+        ? policy.maxMissingConsonants
         : 0;
-    if (summary.missingBaseConsonants > maxMissing) return false;
+    if (summary.missingConsonants > maxMissing) {
+      return false;
+    }
 
     final int minMatched = max(
       1,
       (refCons * policy.minMatchedConsonantRatio).ceil(),
     );
-    if (summary.matchedConsonants < minMatched) return false;
-
-    return true;
+    return summary.matchedConsonants >= minMatched;
   }
 }
 

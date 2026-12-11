@@ -148,79 +148,66 @@ class MatchingPolicy {
   final double standardInsertionCost;
   final double standardDeletionCost;
   final double maxTokenDurationAllowed;
-
-  final bool enforceAcousticOverlapLimit;
-  final int minConsonantsForAcousticOverlap;
-  final double highConfidenceThreshold;
-  final bool allowSingleLowConfSlipOnLongWords;
-  final int maxLowConfNonAcousticSubs;
-  final bool allowMissingConsonantOnLongWords;
+  final int maxAcousticSubs;
+  final int minConsonantsForAcousticSub;
+  final int maxMissingConsonants;
+  final int minConsonantsForDrop;
   final double minMatchedConsonantRatio;
-  final int shortWordMaxConsonants;
-  final int mediumWordMaxConsonants;
-  final int maxAcousticOverlapSubs;
-  final int minLongWordConsonants;
 
   const MatchingPolicy({
-    this.defaultMaxPathCost = 0.30,
-    this.shortWordPathCost = 0.26,
-    this.mediumWordPathCost = 0.30,
-    this.skipMaxPathCost = 0.25,
+    this.defaultMaxPathCost = 0.28,
+    this.shortWordPathCost = 0.24,
+    this.mediumWordPathCost = 0.28,
+    this.skipMaxPathCost = 0.24,
     this.maxSkipWords = 2,
     this.acousticConfusionCost = 0.20,
-    this.minAltProbThreshold = 0.02,
-    this.standardInsertionCost = 0.75,
+    this.minAltProbThreshold = 0.04,
+    this.standardInsertionCost = 0.80,
     this.standardDeletionCost = 1.00,
     this.maxTokenDurationAllowed = 2.5,
-    this.enforceAcousticOverlapLimit = true,
-    this.minConsonantsForAcousticOverlap = 2,
-    this.highConfidenceThreshold = 0.50,
-    this.allowSingleLowConfSlipOnLongWords = true,
-    this.maxLowConfNonAcousticSubs = 1,
-    this.allowMissingConsonantOnLongWords = true,
-    this.minMatchedConsonantRatio = 0.65,
-    this.shortWordMaxConsonants = 2,
-    this.mediumWordMaxConsonants = 4,
-    this.maxAcousticOverlapSubs = 1,
-    this.minLongWordConsonants = 5,
+    this.maxAcousticSubs = 1,
+    this.minConsonantsForAcousticSub = 2,
+    this.maxMissingConsonants = 1,
+    this.minConsonantsForDrop = 5,
+    this.minMatchedConsonantRatio = 0.75,
   });
 
   factory MatchingPolicy.fromStrictness(MatchingStrictness strictness) =>
       switch (strictness) {
         MatchingStrictness.easy => const MatchingPolicy(
-            defaultMaxPathCost: 0.38,
-            shortWordPathCost: 0.35,
-            mediumWordPathCost: 0.35,
-            skipMaxPathCost: 0.30,
-            maxSkipWords: 2,
-            acousticConfusionCost: 0.15,
-            minAltProbThreshold: 0.015,
-            standardInsertionCost: 0.60,
-            standardDeletionCost: 0.80,
+            defaultMaxPathCost: 0.34,
+            shortWordPathCost: 0.30,
+            mediumWordPathCost: 0.34,
+            skipMaxPathCost: 0.32,
+            maxSkipWords: 3,
+            acousticConfusionCost: 0.18,
+            minAltProbThreshold: 0.03,
+            standardInsertionCost: 0.70,
+            standardDeletionCost: 0.85,
             maxTokenDurationAllowed: 3.0,
-            enforceAcousticOverlapLimit: false,
-            highConfidenceThreshold: 0.70,
-            allowSingleLowConfSlipOnLongWords: true,
-            maxLowConfNonAcousticSubs: 2,
-            allowMissingConsonantOnLongWords: true,
-            minMatchedConsonantRatio: 0.55,
+            maxAcousticSubs: 1,
+            minConsonantsForAcousticSub: 1,
+            maxMissingConsonants: 1,
+            minConsonantsForDrop: 4,
+            minMatchedConsonantRatio: 0.70,
           ),
         MatchingStrictness.normal => const MatchingPolicy(),
         MatchingStrictness.hard => const MatchingPolicy(
-            defaultMaxPathCost: 0.22,
-            shortWordPathCost: 0.20,
-            mediumWordPathCost: 0.22,
+            defaultMaxPathCost: 0.20,
+            shortWordPathCost: 0.18,
+            mediumWordPathCost: 0.20,
             skipMaxPathCost: 0.18,
             maxSkipWords: 1,
-            acousticConfusionCost: 0.35,
-            minAltProbThreshold: 0.15,
+            acousticConfusionCost: 0.30,
+            minAltProbThreshold: 0.08,
             standardInsertionCost: 1.00,
             standardDeletionCost: 1.00,
             maxTokenDurationAllowed: 2.0,
-            enforceAcousticOverlapLimit: true,
-            minConsonantsForAcousticOverlap: 3,
-            allowSingleLowConfSlipOnLongWords: false,
-            allowMissingConsonantOnLongWords: false,
+            maxAcousticSubs: 1,
+            minConsonantsForAcousticSub: 3,
+            maxMissingConsonants: 0,
+            minConsonantsForDrop: 5,
+            minMatchedConsonantRatio: 1.0,
           ),
       };
 
@@ -239,23 +226,14 @@ class MatchingPolicy {
           standardInsertionCost == other.standardInsertionCost &&
           standardDeletionCost == other.standardDeletionCost &&
           maxTokenDurationAllowed == other.maxTokenDurationAllowed &&
-          enforceAcousticOverlapLimit == other.enforceAcousticOverlapLimit &&
-          minConsonantsForAcousticOverlap ==
-              other.minConsonantsForAcousticOverlap &&
-          highConfidenceThreshold == other.highConfidenceThreshold &&
-          allowSingleLowConfSlipOnLongWords ==
-              other.allowSingleLowConfSlipOnLongWords &&
-          maxLowConfNonAcousticSubs == other.maxLowConfNonAcousticSubs &&
-          allowMissingConsonantOnLongWords ==
-              other.allowMissingConsonantOnLongWords &&
-          minMatchedConsonantRatio == other.minMatchedConsonantRatio &&
-          shortWordMaxConsonants == other.shortWordMaxConsonants &&
-          mediumWordMaxConsonants == other.mediumWordMaxConsonants &&
-          maxAcousticOverlapSubs == other.maxAcousticOverlapSubs &&
-          minLongWordConsonants == other.minLongWordConsonants;
+          maxAcousticSubs == other.maxAcousticSubs &&
+          minConsonantsForAcousticSub == other.minConsonantsForAcousticSub &&
+          maxMissingConsonants == other.maxMissingConsonants &&
+          minConsonantsForDrop == other.minConsonantsForDrop &&
+          minMatchedConsonantRatio == other.minMatchedConsonantRatio;
 
   @override
-  int get hashCode => Object.hashAll([
+  int get hashCode => Object.hash(
         defaultMaxPathCost,
         shortWordPathCost,
         mediumWordPathCost,
@@ -266,18 +244,12 @@ class MatchingPolicy {
         standardInsertionCost,
         standardDeletionCost,
         maxTokenDurationAllowed,
-        enforceAcousticOverlapLimit,
-        minConsonantsForAcousticOverlap,
-        highConfidenceThreshold,
-        allowSingleLowConfSlipOnLongWords,
-        maxLowConfNonAcousticSubs,
-        allowMissingConsonantOnLongWords,
+        maxAcousticSubs,
+        minConsonantsForAcousticSub,
+        maxMissingConsonants,
+        minConsonantsForDrop,
         minMatchedConsonantRatio,
-        shortWordMaxConsonants,
-        mediumWordMaxConsonants,
-        maxAcousticOverlapSubs,
-        minLongWordConsonants,
-      ]);
+      );
 }
 
 class ReanchorPolicy {

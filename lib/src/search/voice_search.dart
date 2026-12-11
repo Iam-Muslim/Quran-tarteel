@@ -436,7 +436,9 @@ class VoiceSearchController {
         }
       }
     } finally {
-      _isSearching = false;
+      if (_sessionEpoch == epoch) {
+        _isSearching = false;
+      }
     }
 
     return uniqueResult;
@@ -454,7 +456,10 @@ class VoiceSearchController {
     bool requireUnique = false,
     bool Function(int surah, int ayah)? ayahFilter,
   }) async {
-    final int epoch = _sessionEpoch;
+    final int epoch = ++_sessionEpoch;
+    _queuedText = null;
+    _queuedAyahFilter = null;
+    _isSearching = false;
     final normText = _normalizeAndCheckMinLength(finalAsrText, minLength);
     if (normText == null) {
       _emitResult(null);

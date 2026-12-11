@@ -76,16 +76,17 @@ class TajweedSessionBinder {
     if (_isDisposed) {
       throw const QuranTarteelException(QuranTarteelErrorCode.disposed);
     }
-    await detach();
-    _streamEpoch++;
+    final int epoch = ++_streamEpoch;
     _sawFinalChunk = false;
+    await _cancelSubscriptions();
+    if (_isDisposed || _streamEpoch != epoch) return;
+
     decoder.resetTake();
     scorer.resetBuffer();
 
-    final int epoch = _streamEpoch;
-
     _chunkSub = session.chunks.listen(
       (chunk) {
+        if (_isDisposed || _streamEpoch != epoch) return;
         try {
           final result = decoder.decodeChunk(chunk, streamEpoch: epoch);
           if (result.isFinal) _sawFinalChunk = true;
@@ -98,12 +99,14 @@ class TajweedSessionBinder {
         }
       },
       onError: (Object error, StackTrace stackTrace) {
+        if (_isDisposed || _streamEpoch != epoch) return;
         _reportError(_transcriptController, error, stackTrace);
       },
     );
 
     _eventSub = session.events.listen(
       (event) {
+        if (_isDisposed || _streamEpoch != epoch) return;
         if (event is TajweedBackendChanged && event.fromChunk == 0) {
           decoder.resetTake();
         }
@@ -112,6 +115,7 @@ class TajweedSessionBinder {
         }
       },
       onError: (Object error, StackTrace stackTrace) {
+        if (_isDisposed || _streamEpoch != epoch) return;
         _reportError(_eventController, error, stackTrace);
       },
     );
@@ -125,6 +129,9 @@ class TajweedSessionBinder {
     }
     final int epoch = _streamEpoch;
     final heads = await session.finish();
+    if (_isDisposed || _streamEpoch != epoch) {
+      return heads;
+    }
     if (!_sawFinalChunk) {
       final result = decoder.decodeFinishedHeads(heads, streamEpoch: epoch);
       if (!_transcriptController.isClosed) {
@@ -132,16 +139,25 @@ class TajweedSessionBinder {
       }
       scorer.feedTranscript(result);
     }
-    await detach();
+    if (!_isDisposed && _streamEpoch == epoch) {
+      await detach();
+    }
     return heads;
+  }
+
+  Future<void> _cancelSubscriptions() async {
+    final chunkSub = _chunkSub;
+    final eventSub = _eventSub;
+    _chunkSub = null;
+    _eventSub = null;
+    await chunkSub?.cancel();
+    await eventSub?.cancel();
   }
 
   /// Detaches any active SDK chunk/event subscriptions without disposing [scorer].
   Future<void> detach() async {
-    await _chunkSub?.cancel();
-    _chunkSub = null;
-    await _eventSub?.cancel();
-    _eventSub = null;
+    _streamEpoch++;
+    await _cancelSubscriptions();
   }
 
   /// Detaches the active session and closes binder broadcast streams.

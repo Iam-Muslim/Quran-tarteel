@@ -35,25 +35,45 @@ class SearchWorkerTransport {
   ReceivePort? _responsePort;
   int _requestId = 0;
   final Map<int, Completer<List<FuzzyMatch>>> _pendingRequests = {};
+  Future<void>? _startFuture;
   bool _isReady = false;
+  bool _isDisposed = false;
 
   bool get isReady => _isReady;
 
-  Future<void> start(String refPhNorm) async {
-    if (_isReady) return;
+  Future<void> start(String refPhNorm) {
+    if (_isReady) return Future.value();
+    return _startFuture ??= _startImpl(refPhNorm).whenComplete(() {
+      _startFuture = null;
+    });
+  }
 
+  Future<void> _startImpl(String refPhNorm) async {
+    _isDisposed = false;
     final initPort = ReceivePort();
-    _responsePort = ReceivePort();
+    final responsePort = ReceivePort();
+    _responsePort = responsePort;
 
-    _isolate = await Isolate.spawn(
+    final isolate = await Isolate.spawn(
       _phoneticWorkerEntrypoint,
-      [initPort.sendPort, _responsePort!.sendPort, refPhNorm],
+      [initPort.sendPort, responsePort.sendPort, refPhNorm],
     );
+    if (_isDisposed) {
+      initPort.close();
+      responsePort.close();
+      isolate.kill(priority: Isolate.immediate);
+      return;
+    }
+    _isolate = isolate;
 
     _sendPort = await initPort.first as SendPort;
     initPort.close();
+    if (_isDisposed) {
+      dispose();
+      return;
+    }
 
-    _responsePort!.listen((message) {
+    responsePort.listen((message) {
       if (message is List && message.length >= 3) {
         final int reqId = message[0] as int;
         final bool ok = message[1] as bool;
@@ -81,10 +101,13 @@ class SearchWorkerTransport {
     final completer = Completer<List<FuzzyMatch>>();
     _pendingRequests[reqId] = completer;
     _sendPort!.send([reqId, query, maxEdits]);
-    return completer.future.timeout(const Duration(milliseconds: 1500));
+    return completer.future
+        .timeout(const Duration(milliseconds: 1500))
+        .whenComplete(() => _pendingRequests.remove(reqId));
   }
 
   void dispose() {
+    _isDisposed = true;
     _isReady = false;
     for (final c in _pendingRequests.values) {
       if (!c.isCompleted) {

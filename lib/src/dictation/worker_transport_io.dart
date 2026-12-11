@@ -31,21 +31,38 @@ class AlignmentWorkerTransport {
   SendPort? _sendPort;
   Isolate? _isolate;
   ReceivePort? _receivePort;
+  Future<void>? _startFuture;
+  bool _isStopped = false;
   final List<IsolateCommand> _pendingCommands = [];
 
   AlignmentWorkerTransport({required this.onEvent});
 
-  Future<void> start() async {
+  Future<void> start() {
+    if (_sendPort != null) return Future.value();
+    return _startFuture ??= _startImpl().whenComplete(() {
+      _startFuture = null;
+    });
+  }
+
+  Future<void> _startImpl() async {
+    _isStopped = false;
     final receivePort = ReceivePort();
     _receivePort = receivePort;
     final completer = Completer<void>();
 
-    _isolate = await Isolate.spawn(
+    final isolate = await Isolate.spawn(
       _alignmentWorkerEntrypoint,
       receivePort.sendPort,
     );
+    if (_isStopped) {
+      receivePort.close();
+      isolate.kill();
+      return;
+    }
+    _isolate = isolate;
 
     receivePort.listen((message) {
+      if (_isStopped) return;
       if (message is SendPort) {
         _sendPort = message;
         for (final cmd in _pendingCommands) {
@@ -72,6 +89,7 @@ class AlignmentWorkerTransport {
   }
 
   void send(IsolateCommand command) {
+    if (_isStopped) return;
     if (_sendPort != null) {
       _sendPort!.send(command);
     } else {
@@ -80,6 +98,7 @@ class AlignmentWorkerTransport {
   }
 
   void stop() {
+    _isStopped = true;
     if (_sendPort != null) {
       _sendPort!.send(const StopIsolateCommand());
     }

@@ -68,6 +68,7 @@ class QuranScorer {
   TrackerConfig _config;
   bool _isTajweed;
   bool _isInitialized = false;
+  Future<void>? _initFuture;
   bool _isDisposed = false;
   int _targetSurah = 0;
   int? _lastStreamEpoch;
@@ -123,14 +124,23 @@ class QuranScorer {
   /// Starts the background phoneme alignment isolate.
   ///
   /// [repository] must already be loaded with `words_phonemes.json`.
-  Future<void> initialize() async {
+  Future<void> initialize() {
     _requireActive();
-    if (_isInitialized) return;
+    if (_isInitialized) return Future.value();
     if (!repository.isLoaded) {
       throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
     }
+    return _initFuture ??= _initializeImpl().whenComplete(() {
+      _initFuture = null;
+    });
+  }
 
+  Future<void> _initializeImpl() async {
     await _isolate.start();
+    if (_isDisposed) {
+      _isolate.stop();
+      return;
+    }
 
     _wordSub = _isolate.wordStream.listen(
       _wordEventController.add,
@@ -286,9 +296,8 @@ class QuranScorer {
       throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
     }
 
-    final bool epochChanged = !result.isFinal &&
-        _lastStreamEpoch != null &&
-        result.streamEpoch != _lastStreamEpoch;
+    final bool epochChanged =
+        _lastStreamEpoch != null && result.streamEpoch != _lastStreamEpoch;
     final bool isNewSegment = _pendingNewSegment || epochChanged;
     if (isNewSegment) {
       _transcriptNormalizer.reset();
@@ -297,9 +306,7 @@ class QuranScorer {
       }
       _confirmedTrimCharOffset = 0;
     }
-    if (!result.isFinal) {
-      _lastStreamEpoch = result.streamEpoch;
-    }
+    _lastStreamEpoch = result.streamEpoch;
 
     final normalized = _transcriptNormalizer.normalize(result);
     if (normalized.isEmpty) return;

@@ -179,7 +179,7 @@ class DictationSequencer {
     final int incomingEnd = cmd.baseCharOffset + cmd.asrText.length;
     if (cmd.isNewSegment ||
         cmd.segmentId != _activeSegmentId ||
-        incomingEnd < _trimmedOffset) {
+        (cmd.baseCharOffset == 0 && incomingEnd < _trimmedOffset)) {
       _clearSegmentStream();
       _activeSegmentId = cmd.segmentId;
     }

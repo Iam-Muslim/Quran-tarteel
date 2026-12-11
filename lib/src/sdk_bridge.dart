@@ -18,8 +18,8 @@ typedef TajweedSessionErrorCallback = void Function(
 /// outputs from `quranlab_tajweedformer` into [TranscriptionResult]s without owning
 /// client/model lifecycles or swallowing SDK errors.
 class TajweedTakeDecoder {
-  static const int defaultTopK = 6;
-  static const double defaultMinKeepProb = 0.01;
+  static const int defaultTopK = 8;
+  static const double defaultMinKeepProb = 0.005;
 
   /// Active heads per architectural invariant: `log_probs`, `attr_qalqalah`, `conf`.
   static const List<String> activeHeads = <String>[
