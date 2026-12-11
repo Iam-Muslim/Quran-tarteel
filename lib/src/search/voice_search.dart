@@ -296,7 +296,9 @@ class VoiceSearchController {
     QuranTarteelLogLevel level = QuranTarteelLogLevel.debug,
   }) {
     if (!enableDebugLogs || _logController.isClosed) return;
-    _logController.add(QuranTarteelLog(level, 'VoiceSearch', build()));
+    _logController.add(
+      QuranTarteelLog(level, 'VoiceSearch', build()),
+    );
   }
 
   Future<void> preloadIndex() {
@@ -464,6 +466,7 @@ class VoiceSearchController {
       errorRatio: errorRatio,
       maxCandidates: maxCandidates,
       ayahFilter: ayahFilter,
+      logNonUnique: true,
     );
 
     if (_sessionEpoch != epoch) return null;
@@ -506,6 +509,7 @@ class VoiceSearchController {
     required double errorRatio,
     required int maxCandidates,
     bool Function(int surah, int ayah)? ayahFilter,
+    bool logNonUnique = false,
   }) async {
 
     String textToSearch = normText;
@@ -560,14 +564,7 @@ class VoiceSearchController {
       }
     }
 
-    if (rawMatches.isEmpty) {
-      sw?.stop();
-      _log(
-        () => 'No match for query (len=$searchLen, ratio=$effectiveRatio, '
-            '${sw?.elapsedMilliseconds ?? 0}ms)',
-      );
-      return null;
-    }
+    if (rawMatches.isEmpty) return null;
 
     final Map<String, PhonemesSearchResult> bestPerAyah = {};
     for (final r in rawMatches) {
@@ -638,11 +635,13 @@ class VoiceSearchController {
     }
 
     sw?.stop();
-    _log(
-      () => 'Matched ${candidates.length} ayahs; top=${candidates.first.surah}:'
-          '${candidates.first.ayah} dist=${candidates.first.distance} '
-          'unique=$isUnique (${sw?.elapsedMilliseconds ?? 0}ms)',
-    );
+    if (isUnique || logNonUnique) {
+      _log(
+        () => 'Matched ${candidates.length} ayahs; top=${candidates.first.surah}:'
+            '${candidates.first.ayah} dist=${candidates.first.distance} '
+            'unique=$isUnique (${sw?.elapsedMilliseconds ?? 0}ms)',
+      );
+    }
 
     return VoiceSearchResult(
       queryText: normText,

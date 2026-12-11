@@ -222,10 +222,37 @@ void main() {
         logs.any((l) => l.tag == 'Sequencer' && l.message.contains('Jumped to word 0')),
         isTrue,
       );
-      expect(
-        logs.any((l) => l.tag == 'Sequencer' && l.message.contains('Matched word 0')),
-        isTrue,
+      final matchedLog = logs.firstWhere(
+        (l) => l.tag == 'Sequencer' && l.message.contains('Matched word 0'),
       );
+      expect(matchedLog.message, contains('ref="بiس"'));
+      expect(matchedLog.message, contains('asr="بiس"'));
+      expect(matchedLog.toString(), startsWith('\x1B[32m'));
+      expect(matchedLog.toString(ansi: false), isNot(contains('\x1B[')));
+
+      // Skipped word logs use red color and include unconsumed asrSkipped.
+      scorer.jumpToWord(0);
+      logs.clear();
+      scorer.feedTranscript(
+        const TranscriptionResult(
+          text: 'فaفa مaa لaهu',
+          isFinal: true,
+          tokens: ['ف', 'a', 'ف', 'a', '|', 'م', 'a', 'a', '|', 'ل', 'a', 'ه', 'u'],
+          timestamps: [
+            0.10, 0.14, 0.18, 0.22, 0.26, 0.30, 0.36, 0.42, 0.46, 0.50, 0.54, 0.58, 0.62,
+          ],
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      final skippedLog = logs.firstWhere(
+        (l) => l.tag == 'Sequencer' && l.message.contains('Skipped word 0'),
+      );
+      expect(skippedLog.message, contains('ref="بiس"'));
+      expect(skippedLog.message, contains('asrSkipped="فaفa"'));
+      expect(skippedLog.message, contains('asr="مaa"'));
+      expect(skippedLog.toString(), startsWith('\x1B[31m'));
+      expect(skippedLog.toString(ansi: false), isNot(contains('\x1B[')));
 
       // Disable again at runtime -> no new logs emitted.
       final int countBeforeDisable = logs.length;

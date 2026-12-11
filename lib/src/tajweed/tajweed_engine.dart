@@ -419,13 +419,6 @@ class TajweedEngine {
             end < fullPhonemes.length &&
             PhoneticSymbols.isVowelChar(fullPhonemes.codeUnitAt(end));
 
-        if (suppressedByWaslVowel && config.checkQalqalah) {
-          onDebugLog?.call(
-            'Qalqalah skipped (wasl-vowel) span="$refText" '
-            'nextChar="${fullPhonemes[end]}"',
-          );
-        }
-
         final bool isActiveQalqalah = rawQalqalah && !suppressedByWaslVowel;
         spans.add(
           PhoneticSpan(
@@ -737,14 +730,13 @@ class TajweedEngine {
     final double effectiveTau = config.qalqalahTau ?? defaultQalqalahTau;
     final bool passed = spanAcoustics.qalqalahScore >= effectiveTau;
 
-    onDebugLog?.call(
-      'Qalqalah span="${span.refText}" pred="$predText" '
-      'lvl=${span.qalqalahLevel} '
-      'score=${spanAcoustics.qalqalahScore.toStringAsFixed(4)} '
-      'tau=${effectiveTau.toStringAsFixed(4)} pass=$passed',
-    );
-
     if (!passed) {
+      onDebugLog?.call(
+        'Qalqalah span="${span.refText}" pred="$predText" '
+        'lvl=${span.qalqalahLevel} '
+        'score=${spanAcoustics.qalqalahScore.toStringAsFixed(4)} '
+        'tau=${effectiveTau.toStringAsFixed(4)} pass=false',
+      );
       return ReciterError(
         errorType: ErrorCategory.tajweed,
         speechErrorType: SpeechErrorType.replace,

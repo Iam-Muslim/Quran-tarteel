@@ -42,11 +42,22 @@ class QuranTarteelLog {
   int get hashCode => Object.hash(level, tag, message, timestamp);
 
   @override
-  String toString() {
+  String toString({bool ansi = true}) {
     final t = timestamp;
     final ts =
         '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}.${_three(t.millisecond)}';
-    return '[$ts][${level.name.toUpperCase()}][$tag] $message';
+    final plain = '[$ts][${level.name.toUpperCase()}][$tag] $message';
+    if (!ansi) return plain;
+    final code = switch (level) {
+      QuranTarteelLogLevel.error => '31',
+      QuranTarteelLogLevel.warning =>
+        message.startsWith('Skipped') ? '31' : '33',
+      QuranTarteelLogLevel.info =>
+        message.startsWith('Auto-reanchored') ? '32' : '36',
+      QuranTarteelLogLevel.debug =>
+        message.startsWith('Matched') ? '32' : '90',
+    };
+    return '\x1B[${code}m$plain\x1B[0m';
   }
 }
 

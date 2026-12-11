@@ -59,7 +59,11 @@ class DictationSequencer {
     String tag = 'Sequencer',
   }) {
     if (!config.enableDebugLogs) return;
-    onEvent(DebugLogEvent(QuranTarteelLog(level, tag, build())));
+    onEvent(
+      DebugLogEvent(
+        QuranTarteelLog(level, tag, build()),
+      ),
+    );
   }
 
   void _rebuildTajweedEngine() {
@@ -158,7 +162,13 @@ class DictationSequencer {
     committedGreenWords.removeWhere((w) => w >= targetWordCursor);
     committedRedWords.removeWhere((w) => w >= targetWordCursor);
     _log(
-      () => 'Jumped to word $targetWordCursor',
+      () {
+        final ayah = (targetWordCursor < ayahs.length) ? ayahs[targetWordCursor] : 0;
+        final wInAyah = (targetWordCursor < wordsInAyah.length)
+            ? wordsInAyah[targetWordCursor]
+            : 0;
+        return 'Jumped to word $targetWordCursor ($currentSurahNumber:$ayah:$wInAyah)';
+      },
       level: QuranTarteelLogLevel.info,
     );
   }
@@ -172,7 +182,6 @@ class DictationSequencer {
         incomingEnd < _trimmedOffset) {
       _clearSegmentStream();
       _activeSegmentId = cmd.segmentId;
-      _log(() => 'New segment (id=$_activeSegmentId)');
     }
 
     final int localSkip = max(0, _trimmedOffset - cmd.baseCharOffset);
@@ -193,7 +202,7 @@ class DictationSequencer {
     _processSequence();
     if (sw != null) {
       sw.stop();
-      if (sw.elapsedMilliseconds >= 5) {
+      if (sw.elapsedMilliseconds >= 50) {
         _log(
           () => 'Slow syncStream: ${sw.elapsedMilliseconds}ms '
               '(asrLen=${cmd.asrText.length}, cursor=$targetWordCursor)',
@@ -285,7 +294,6 @@ class DictationSequencer {
                   result.tokensConsumed >= unconsumed.length &&
                   !matchInfo.frontierIsNonCanonicalVariant,
             )) {
-          _log(() => 'Holding word $w at live frontier');
           break;
         }
 
@@ -326,11 +334,15 @@ class DictationSequencer {
           }
         }
 
+        final String skippedAsr = result.matchStart > 0
+            ? unconsumed.substring(0, min(result.matchStart, unconsumed.length))
+            : '';
         for (int s = 0; s < skip; s++) {
           _commitSkipped(
             targetWordCursor + s,
             matchedWordIndex: w,
             matchedAsr: result.cleanAsr,
+            asrSkipped: skippedAsr,
           );
         }
         _commitGreen(
@@ -342,6 +354,7 @@ class DictationSequencer {
           unconsumedTokenIndices,
           matchInfo.variantForm,
           matchInfo.variantClasses,
+          skip == 0 ? skippedAsr : '',
         );
 
         asrCharAnchor += result.tokensConsumed;
@@ -378,11 +391,6 @@ class DictationSequencer {
         min(trim, currentSegmentCharTokenIndices.length),
       );
       asrCharAnchor = _slidingWindowCushion;
-      _log(
-        () =>
-            'Trimmed $trim chars (offset=$_trimmedOffset, '
-            'anchor=$asrCharAnchor)',
-      );
       onEvent(
         BufferTrimmedEvent(
           segmentEpoch: _activeSegmentId,
@@ -417,15 +425,7 @@ class DictationSequencer {
       config: config,
     );
 
-    if (result == null) {
-      _log(
-        () =>
-            'Auto-reanchor found no unambiguous forward match at '
-            'cursor=$targetWordCursor (unconsumed=$unconsumedLen)',
-        tag: 'Reanchor',
-      );
-      return;
-    }
+    if (result == null) return;
 
     final int oldCursor = targetWordCursor;
     asrCharAnchor += result.probeOffset;
@@ -472,6 +472,7 @@ class DictationSequencer {
     List<int>? slicedTokenIndices,
     String? variantForm,
     List<int>? variantClasses,
+    String skippedLeadingAsr = '',
   ]) {
     if (committedGreenWords.contains(w)) return;
     committedGreenWords.add(w);
@@ -537,19 +538,15 @@ class DictationSequencer {
 
     final double score = max(0.0, 1.0 - result.pathCost);
     _log(() {
-      final forms = _getWordForms(w);
-      final formsPart = forms.isEmpty ? '' : ' forms=[${forms.join(', ')}]';
-      final variantPart =
-          variantForm != null ? ' matchedForm="$variantForm"' : '';
-      final timePart = (startTs > 0 || endTs > 0)
-          ? ' t=${startTs.toStringAsFixed(2)}..${endTs.toStringAsFixed(2)}s'
-          : '';
-      final base =
+      final String formPart = variantForm != null ? ' form="$variantForm"' : '';
+      final String skippedPart =
+          skippedLeadingAsr.isNotEmpty ? ' skippedAsr="$skippedLeadingAsr"' : '';
+      final String costPart =
+          result.pathCost > 0.0 ? ' cost=${result.pathCost.toStringAsFixed(2)}' : '';
+      final String base =
           'Matched word $w ($surah:$ayah:$wInAyah) '
-          'ref="$refText"$formsPart$variantPart '
-          'asr="${result.cleanAsr}" '
-          'cost=${result.pathCost.toStringAsFixed(2)} '
-          'score=${score.toStringAsFixed(2)}$timePart';
+          'ref="$refText"$formPart asr="${result.cleanAsr}"'
+          '$skippedPart$costPart';
       if (!hasTajweedErrors) return base;
       final rules = tajweedErrors!
           .map((e) => e.expectedRule?.ruleType.name ?? e.speechErrorType.name)
@@ -578,6 +575,7 @@ class DictationSequencer {
     int w, {
     required int matchedWordIndex,
     required String matchedAsr,
+    String asrSkipped = '',
   }) {
     if (committedRedWords.contains(w) || committedGreenWords.contains(w)) {
       return;
@@ -591,12 +589,16 @@ class DictationSequencer {
 
     _log(
       () {
-        final forms = _getWordForms(w);
-        final formsPart = forms.isEmpty ? '' : ' forms=[${forms.join(', ')}]';
-        final matchedRef = _getWordReference(matchedWordIndex);
+        final String matchedRef = _getWordReference(matchedWordIndex);
+        final int mAyah =
+            (matchedWordIndex < ayahs.length) ? ayahs[matchedWordIndex] : 0;
+        final int mWInAyah = (matchedWordIndex < wordsInAyah.length)
+            ? wordsInAyah[matchedWordIndex]
+            : 0;
         return 'Skipped word $w ($surah:$ayah:$wInAyah) '
-            'ref="$refText"$formsPart -> lookahead matched word '
-            '$matchedWordIndex (ref="$matchedRef", asr="$matchedAsr")';
+            'ref="$refText" asrSkipped="$asrSkipped" -> matched word '
+            '$matchedWordIndex ($surah:$mAyah:$mWInAyah) '
+            'ref="$matchedRef" asr="$matchedAsr"';
       },
       level: QuranTarteelLogLevel.warning,
     );
@@ -621,12 +623,6 @@ class DictationSequencer {
         ],
       ),
     );
-  }
-
-  List<String> _getWordForms(int w) {
-    final forms = surahWordForms;
-    if (forms == null || w < 0 || w >= forms.length) return const [];
-    return forms[w];
   }
 
   String _getWordReference(int w) {

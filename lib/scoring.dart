@@ -294,12 +294,6 @@ class QuranScorer {
       _transcriptNormalizer.reset();
       if (epochChanged && !_pendingNewSegment) {
         _currentSegmentId++;
-        _emitLog(
-          QuranTarteelLogLevel.debug,
-          'Scorer',
-          () => 'Stream epoch changed ($_lastStreamEpoch -> '
-              '${result.streamEpoch}), starting new segment',
-        );
       }
       _confirmedTrimCharOffset = 0;
     }

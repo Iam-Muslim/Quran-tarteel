@@ -649,7 +649,7 @@ void main() {
       );
 
       expect(waslErrs, isEmpty);
-      expect(logs.any((l) => l.contains('wasl-vowel')), isTrue);
+      expect(logs, isEmpty);
     });
   });
 
