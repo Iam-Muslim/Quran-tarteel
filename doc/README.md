@@ -6,7 +6,8 @@
 
 | Guide | Covers |
 | :--- | :--- |
-| **[API, SDK Wiring & Configuration](API_GUIDE.md)** | Official SDK wiring (`TajweedClient` -> `TajweedModel` -> `TajweedSession`), `TajweedSessionBinder`, `TajweedTakeDecoder`, custom/raw PCM (`model.session()`, Android DSP flags, `pumpPcm16`), pure-Dart `scoring.dart`, `TrackerConfig`, `MatchingPolicy`, and error handling. |
+| **[AI Agent & Developer Integration Guide](AI_INTEGRATION_GUIDE.md)** | Start here when wiring a production app (human or AI coding agent): strict DO/DON'T invariants (continuous buffer rule, unanchored-only page search, stale-epoch filtering, native lifecycle lock, cue mute, DSP switching) and copy-paste app layout. |
+| **[API, SDK Wiring & Configuration](API_GUIDE.md)** | Official SDK wiring (`TajweedClient` -> `TajweedModel` -> `TajweedSession`), `TajweedSessionBinder`, `TajweedTakeDecoder`, custom/raw PCM (`model.session()`, Android DSP flags, `pumpPcm16`), pure-Dart `scoring.dart`, `TrackerConfig`, `MatchingPolicy`, production guardrails (Section 7), and error handling. |
 | **[Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md)** | `VoiceSearchController` (`ayahFilter`, `minLength`), `PhoneticSearch`, prefix ignoring, adaptive ratios, uniqueness detection, and `AutoReanchorFinder` forward stall recovery. |
 | **[Hands-Free Per-Page Auto-Reanchor](HANDS_FREE_PAGE_REANCHOR.md)** | Blueprint for Mushaf apps & AI agents: wiring page-scoped `ayahFilter`, short-verse `minLength` handling, Mutashabihat disambiguation, and `QuranScorer` handoff without storing page layouts in `quran_tarteel`. |
 | **[Tajweed Rules & Grading](TAJWEED_RULES_AND_GRADING.md)** | `words_phonemes.json` rule taxonomy (`1..11`), `TajweedConfig`, `RecitationSpeed` duration tables, `SpanDurationCalculator`, `HeldFrontierShield`, Qalqalah burst scoring, and `WordMatchedEvent` / `ReciterError`. |

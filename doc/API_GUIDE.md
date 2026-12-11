@@ -330,3 +330,62 @@ try {
   }
 }
 ```
+
+
+---
+
+## 7. Production Integration & Lifecycle Guardrails
+
+When shipping a production Flutter app (for example supporting fast take switching, audio cues, WebRTC rooms, or offline fallback), follow these battle-tested patterns around `quran_tarteel` and `quranlab_tajweedformer` (without adding third-party audio/networking dependencies to `quran_tarteel` itself).
+
+### Package Boundaries (`quran_tarteel` vs `quranlab_tajweedformer` vs App Audio)
+
+| Concern | Owned By | Why |
+| :--- | :--- | :--- |
+| Alignment, `QuranScorer`, `VoiceSearchController`, `AutoReanchorFinder`, `TajweedTakeDecoder`, `TajweedSessionBinder` | `quran_tarteel` | Core engine & SDK result normalization. |
+| `TajweedClient`, `TajweedModel`, `TajweedSession` | `quranlab_tajweedformer` (re-exported by `package:quran_tarteel/quran_tarteel.dart`) | Apps only need `quran_tarteel` in `pubspec.yaml` unless needing pure-Dart `scoring.dart` alone. |
+| Mic capture (`model.listen()` or `record`), audio cue muting, WebRTC DSP switching, retry/fallback UI, key storage | **Your App** | Keeps `quran_tarteel` decoupled from app UI, recorder plugins, and fallback ASR engines. |
+
+> **Pure-Dart / Custom ASR apps:** Import `package:quran_tarteel/scoring.dart` instead of `package:quran_tarteel/quran_tarteel.dart` if you drive `QuranScorer` and `VoiceSearchController` from an external recognizer.
+
+### 1. Native Lifecycle Serialization, Timeouts & Stale-Epoch Filtering
+
+Rapid stop/start cycles, screen disposal, or key switches can race native `TajweedClient` / `TajweedModel` create and close calls:
+
+- **Serialize native lifecycle ops** through a process-wide async lock queue (`_withNativeLock`), including `_pendingClientClose` awaits before reopening `TajweedClient.create(...)`.
+- **Attach explicit `.timeout(...)` guards** around `client.storage()`, `model.ensureReady()`, `model.open()`, `session.finish()`, and `session.cancel()` (closing timed-out clients safely on timeout or late disposal).
+- **Guard streams with `minAcceptedEpoch`:**
+  - Increment `_streamEpoch` on every take reset.
+  - On **hard reset / manual ayah switch / dispose** (`resetBuffer()`), set `_minAcceptedEpoch = _streamEpoch` immediately and drop any buffered events whose `streamEpoch < _minAcceptedEpoch` so trailing frames from the previous ayah never highlight words in the new ayah.
+  - On **soft end-of-take flush** (`flushThenReset()`), increment `_streamEpoch` for the *next* take while leaving `_minAcceptedEpoch` behind until the old take's `session.finish()` final heads arrive (`epoch >= _minAcceptedEpoch`).
+
+### 2. Continuous-Session Buffer Discipline
+
+- **Never call `scorer.resetBuffer()` mid-recitation**, on breathing pauses, on normal ayah transitions, or when crossing a Mushaf page naturally.
+- Only call `scorer.resetBuffer()` when:
+  1. Stopping the recitation session,
+  2. Manually selecting/jumping to a different ayah (`setTargetWord`), or
+  3. Explicitly resetting for a brand-new discovery take.
+
+### 3. Reporting Recited Range (`session.reportRecited`)
+
+During a continuous SDK take, track `(surah, minAyah, maxAyah)` across the initial target and every `WordMatchedEvent` emitted by `QuranScorer`. Before calling `await session.finish()` on flush:
+
+```dart
+await session.reportRecited(
+  surah: takeSurah,
+  ayahFrom: takeMinAyah,
+  ayahTo: takeMaxAyah,
+);
+final heads = await session.finish();
+```
+
+In `quranlab_tajweedformer` 4.1+, reporting the active `(surah, ayahFrom..ayahTo)` range avoids unnecessary full-Mushaf post-take search work when closing a take. (Skip `reportRecited` on voice-search takes where no range is settled yet.)
+
+### 4. Custom PCM (`model.session()`) Audio Recipes
+
+If you feed mic PCM manually via Mode C (`model.session()` + `record` or platform audio):
+
+- **Cue-playback software muting (`muteFor(duration)`):** Whenever the app plays a beep, gentle alert, or reference ayah audio clip through the speaker, zero out or drop captured PCM frames for the cue duration (plus trailing acoustic decay) inside your audio processor so playback audio never enters TajweedFormer and causes phantom matches.
+- **Dynamic DSP switching (Solo vs Live Call/WebRTC):** Record with clean `AndroidAudioSource.unprocessed` (echo suppression / noise suppression disabled) during solo recitation so held **Madd**, **Ghunnah**, and **Qalqalah** acoustic envelopes aren't distorted by hardware AGC/NS. Switch to `AndroidAudioSource.voiceCommunication` + `echoCancel: true` only when joining an active two-way WebRTC call.
+- **Offline Fallback Abstraction:** Wrap `QuranScorer` + SDK/ASR behind a small engine interface in your app. If TajweedFormer cannot initialize offline or times out, swap to your fallback ASR implementation while keeping the exact same `QuranScorer`, UI state, and Mushaf highlighting pipeline unchanged.

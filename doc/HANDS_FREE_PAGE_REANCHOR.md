@@ -100,11 +100,19 @@ bool isAnchored = false;
 TranscriptionResult? latestTranscript;
 int epoch = 0;
 
-Future<void> onPageChanged(int newPage) async {
+/// Called ONLY when moving to another page while unanchored (no ayah selected),
+/// or when the user explicitly clears the current ayah to search on `newPage`.
+/// Do NOT call this while actively reciting across a natural Mushaf page turn —
+/// let `QuranScorer` advance continuously across page boundaries without resets.
+Future<void> onUnanchoredPageChanged(int newPage) async {
   currentPage = newPage;
-  isAnchored = false;
+  if (isAnchored) {
+    // Reciter is actively tracking a known ayah: keep scorer & ASR buffer continuous.
+    return;
+  }
   voiceSearch.clear();
-  scorer.resetBuffer();
+  // Reset only discovery search state (or buffered pre-anchor epochs);
+  // never flush/reset an active continuous recitation scorer here.
 }
 
 Future<void> startHandsFreeOnPage() async {
@@ -165,9 +173,18 @@ void _anchorScorerFromMatch(
       wordIndex: m.startWordIdx,
     );
   }
-  if (replayTranscript != null) {
-    scorer.feedTranscript(replayTranscript);
+  // Replay all buffered pre-anchor epochs (after stripping any Isti'adha /
+  // Basmalah prefix characters — see "Prefix Trimming & Multi-Epoch Replay" below).
+  for (final chunk in bufferedDiscoveryChunks) {
+    final trimmed = trimLeadingPhonemes(chunk, remainingStripChars);
+    if (trimmed.text.isNotEmpty || trimmed.tokens.isNotEmpty) {
+      scorer.feedTranscript(trimmed);
+      if (trimmed.isFinal) {
+        scorer.resetBuffer();
+      }
+    }
   }
+  bufferedDiscoveryChunks.clear();
 }
 ```
 
@@ -213,3 +230,30 @@ Future<void> stopHandsFree(TajweedSession session, int sessionEpoch) async {
 | **Short opening letters (Fawatih) or quick stop on a 1-word ayah end** | Keep `processRealtime` at `minLength >= 6` while streaming so noise doesn't misfire; pass `minLength: 2` (with `ayahFilter` active) on `stopSearch(...)`. Avoid `minLength < 4` on **unfiltered** 6,236-ayah global searches. |
 | **Reciter starts with Isti'adha or Basmalah** | Pass phonetic Isti'adha / Basmala strings in `VoiceSearchController(ignorePrefixes: ...)` (normalized once at `preloadIndex()`). |
 | **User swipes to another page** | Call `voiceSearch.clear()` immediately so any queued `_queuedText` / `_queuedAyahFilter` or in-flight search from the old page (`_sessionEpoch`) is aborted. |
+
+
+---
+
+## Strict Activation & Buffer Rules
+
+1. **Page anchor runs ONLY when no ayah is selected:**
+   - **Arm** page discovery in two cases:
+     1. User presses Record with no target ayah selected.
+     2. User shifts to a different page during a recording session while no ayah is selected (or manually clears selection).
+   - **Never arm or trigger** page-level search while an ayah is already selected or actively highlighted. Mid-surah recovery after long stalls belongs to `AutoReanchorFinder` (e.g., 100+ unmatched phonemes), **not** page anchor.
+2. **Treat continuous recitation across pages as one unbroken stream:**
+   - When the reciter crosses from the last word/ayah of page $N$ onto page $N+1$ naturally, UI page auto-scroll updates `currentPage` visually, while `QuranScorer` keeps advancing sequentially. Never call `scorer.resetBuffer()` or re-arm search on automatic page transitions.
+3. **Only reset ASR/scorer buffers on manual intervention or stop:**
+   - Reset buffers only when stopping the session, switching targets manually, or completing a fresh voice-discovery handoff.
+
+---
+
+## Prefix Trimming & Multi-Epoch Replay
+
+Single-chunk replay (`TranscriptionResult? lastChunk`) breaks if the reciter pauses cleanly (causing `isFinal: true` before confirmation) or opens with **Isti'adha** / **Basmalah** before the anchored ayah:
+
+1. **Buffer a `List<TranscriptionResult>` of discovery epochs** (preserving cumulative phonemes across chunks and resetting search epochs cleanly if an intermediate chunk was empty/unrelated).
+2. **Strip opening formulas before replaying into `QuranScorer`:**
+   - If discovery anchored on the start of an ayah (not Al-Fatihah `surah == 1` and not an explicit Basmalah line), align or measure the opening Isti'adha (`اعوذ بالله من الشيطان الرجيم`) and Basmalah phoneme lengths against the leading buffer (`stripLeadingChars`) before slicing.
+   - When trimming tokens (`TranscriptionResult.tokens`), scale `durations` proportionally on partial token slices, preserve `timestamps` and `neuralAcoustics` arrays aligned `1:1` with remaining `tokens`, and skip zeroed control tokens so `QuranScorer` Tajweed checks (`Madd`, `Ghunnah`, `Shaddah`, `Qalqalah`) keep accurate acoustics!
+   - Never fabricate or apply ad-hoc confidence thresholds outside the documented `QuranScorer` / engine vectors.
