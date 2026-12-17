@@ -2,7 +2,7 @@
 
 ## 1. Using `quranlab_tajweedformer` Directly (No Wrapper Layer)
 
-`quranlab_tajweedformer` (`^4.2.1`) is designed around four standard calls that `quran_tarteel` re-exports directly:
+`quranlab_tajweedformer` (`^4.2.2`) is designed around four standard calls that `quran_tarteel` re-exports directly:
 
 ```dart
 final client = await TajweedClient.create(
@@ -18,7 +18,7 @@ final model = await client.model(
 
 Notes on SDK behavior:
 - **Process singleton:** `TajweedClient.create(key)` is idempotent for the same key (even across hot restarts). Keep `client` and `model` alive at app scope rather than recreating per screen.
-- **Built-in microphone (`model.listen()`):** Handles permissions, interruptions, route changes, and backgrounding on Android (with a 60s capture backlog in Android SDK 4.1.1+ so slow devices never lose audio), iOS, and Web. On Windows/Linux, `model.listen()` throws `TajweedErrorCode.runtimeUnsupported` because the C SDK has no microphone — pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`^4.2.1`) (`TajweedRecorder().start(model)`) or push PCM into `model.session()`.
+- **Built-in microphone (`model.listen()`):** Handles permissions, interruptions, route changes, and backgrounding on Android (with a 60s capture backlog in Android SDK 4.1.1+ so slow devices never lose audio), iOS, and Web. On Windows/Linux, `model.listen()` throws `TajweedErrorCode.runtimeUnsupported` because the C SDK has no microphone — pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`^4.2.2`) (`TajweedRecorder().start(model)`) or push PCM into `model.session()`.
 - **On Web:** Ensure your Content-Security-Policy and Service Worker do not block `quranlab_tajweedformer`'s cross-origin loader, worker, or model requests. Copy [`doc/web/sw.js`](web/sw.js) as a ready-to-use COOP/COEP + cross-origin passthrough template if your host needs it.
 - **No API key yet?** You can still import [`package:quran_tarteel/scoring.dart`](../lib/scoring.dart) with `QuranRepository.loadBundled()` / `QuranRepository.fromJsonString(...)` and feed `QuranScorer` from any `TranscriptionResult` stream.
 
@@ -83,7 +83,7 @@ scorer.dispose();
 ### Mode B: Existing App Already Configured `quranlab_tajweedformer` (Add Scoring Only)
 If your app already creates `TajweedClient`, holds a `TajweedModel`, and starts `TajweedSession`s:
 
-1. Ensure sessions request `TajweedTakeDecoder.activeHeads` (`['log_probs', 'attr_qalqalah', 'conf']`) and `topK: TajweedTakeDecoder.defaultTopK` (`6`) when grading Tajweed (`TajweedTakeDecoder.wordOnlyHeads` = `['log_probs', 'conf']` suffices for plain tracking/search).
+1. Ensure sessions request `TajweedTakeDecoder.activeHeads` (`['log_probs', 'attr_qalqalah', 'conf']`) and `topK: TajweedTakeDecoder.defaultTopK` (`8`) when grading Tajweed (`TajweedTakeDecoder.wordOnlyHeads` = `['log_probs', 'conf']` suffices for plain tracking/search).
 2. Load `words_phonemes.json` directly into `QuranRepository`:
    ```dart
    final repo = QuranRepository.fromJsonString(wordsPhonemesJson);
@@ -115,7 +115,7 @@ Use `model.listen()` by default on Android, iOS, and Web. Only switch to `model.
 > TajweedFormer V4 grades fine acoustic cues (Madd vowel length, Qalqalah burst release, Ghunnah nasality, and consonant place). If you capture PCM manually with `package:record`, **keep hardware/OS speech DSP disabled** in solo recitation (`autoGain: false`, `echoCancel: false`, `noiseSuppress: false`) so AGC/NS/AEC do not distort vowel tails or suppress weak consonants:
 > - `record_android`'s `AudioEffectsManager` explicitly sets Android `AutomaticGainControl`, `AcousticEchoCanceler`, and `NoiseSuppressor` `.enabled` from those three booleans.
 > - On Android, `RecordConfig.androidConfig` defaults to `AndroidAudioSource.defaultSource`; if a device's OEM HAL still applies processing on `defaultSource`, set `AndroidRecordConfig(audioSource: AndroidAudioSource.unprocessed)` (or switch to `voiceCommunication` / `speakerphone: true` only while sharing the mic with an active WebRTC call).
-> - Note: `TajweedRecorder` in `quranlab_tajweedformer_record` (`^4.2.1`, over `record ^7.2.0`) uses a fixed `const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1)` (where `autoGain`, `echoCancel`, `noiseSuppress` default to `false`, `audioRouteChange` defaults to `AudioRouteChangeMode.pause`, and `androidConfig` is default) and `pumpPcm16` buffers backpressure cleanly without dropping captured chunks when `session.pushInt16` waits. Use `AudioRecorder` directly below whenever you need custom `androidConfig` / `iosConfig` / `audioRouteChange`, software playback muting, or WebRTC call toggling.
+> - Note: `TajweedRecorder` in `quranlab_tajweedformer_record` (`^4.2.2`, over `record ^7.2.0`) uses a fixed `const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1)` (where `autoGain`, `echoCancel`, `noiseSuppress` default to `false`, `audioRouteChange` defaults to `AudioRouteChangeMode.pause`, and `androidConfig` is default) and `pumpPcm16` buffers backpressure cleanly without dropping captured chunks when `session.pushInt16` waits. Use `AudioRecorder` directly below whenever you need custom `androidConfig` / `iosConfig` / `audioRouteChange`, software playback muting, or WebRTC call toggling.
 
 ```dart
 import 'dart:async';
@@ -243,18 +243,16 @@ Fields:
 | Field | `easy` | `normal` (default) | `hard` |
 | :--- | :---: | :---: | :---: |
 | `defaultMaxPathCost` | `0.38` | `0.30` | `0.22` |
-| `shortWordPathCost` (<=2 cons) | `0.35` | `0.26` | `0.20` |
-| `mediumWordPathCost` (<=4 cons) | `0.35` | `0.30` | `0.22` |
-| `skipMaxPathCost` | `0.30` | `0.25` | `0.18` |
+| `shortWordPathCost` (<=2 cons) | `0.32` | `0.26` | `0.20` |
+| `mediumWordPathCost` (<=4 cons) | `0.36` | `0.30` | `0.22` |
+| `skipMaxPathCost` | `0.36` | `0.25` | `0.18` |
 | `maxSkipWords` | `2` | `2` | `1` |
 | `acousticConfusionCost` | `0.15` | `0.20` | `0.35` |
-| `minAltProbThreshold` | `0.015` | `0.02` | `0.15` |
 | `standardInsertionCost` | `0.60` | `0.75` | `1.00` |
 | `standardDeletionCost` | `0.80` | `1.00` | `1.00` |
 | `maxTokenDurationAllowed` (s) | `3.0` | `2.5` | `2.0` |
 | `enforceAcousticOverlapLimit` | `false` | `true` | `true` |
 | `minConsonantsForAcousticOverlap` | `2` | `2` | `3` |
-| `highConfidenceThreshold` | `0.70` | `0.50` | `0.50` |
 | `allowSingleLowConfSlipOnLongWords` | `true` | `true` | `false` |
 | `maxLowConfNonAcousticSubs` | `2` | `1` | `1` |
 | `allowMissingConsonantOnLongWords` | `true` | `true` | `false` |
@@ -263,7 +261,7 @@ Fields:
 Structural word-gate invariants enforced by `QuranDictationMatcher`:
 - Terminal deleted Madd (2+ deleted Madd chars at word end) fails matching so held endings aren't prematurely committed.
 - Deleting the last consonant always fails matching; deleting the first consonant when `matchStart > 0` fails matching.
-- High-confidence non-acoustic consonant substitutions (`confScore >= highConfidenceThreshold` and `altProb < minAltProbThreshold`) always fail matching.
+- Consonant substitutions are priced by the model’s own distribution (`-log P(reference | token)` from the top-K alternative probabilities, or `-log(1 - confScore)` when no alternative was kept); substitutions with no acoustic evidence remain hard mismatches.
 - Words with multiple acceptable Tajweed/Waqf/Wasl pronunciations (`surahWordForms` from `words_phonemes.json`) are evaluated against canonical + alternate forms via `VariantWordMatcher`.
 
 ---
@@ -287,15 +285,17 @@ Repository loading guard: calling `repo.loadJsonString(...)` / `loadJsonMap(...)
 
 ## 6. Download Resilience, Device Checks & Switching to a Fallback ASR Model
 
-`quranlab_tajweedformer` (`^4.2.1`) handles downloads, verification, retries, backup failover, background model updates, and hardware attestation natively — handle `TajweedError` directly in `catch`:
+`quranlab_tajweedformer` (`^4.2.2`) handles downloads, verification, retries, backup failover, background model updates, and hardware attestation natively — handle `TajweedError` directly in `catch`:
 
-- **Non-disruptive updates, reference pack & session reporting (`4.2.0+`):**
+- **Non-disruptive updates, reference pack, accelerator & session reporting (`4.2.0+`):**
   - Newer model builds download beside the active one, run an on-device trial, and only become active on a subsequent `client.model()` call after `model.close()` or app restart.
   - `session.reportRecited(...)` reports where the learner recited: reporting during the take or within 30 seconds after it ends avoids a redundant SDK ayah search.
   - `model.reference` (`fetch()`, `words()`, `crossAyah()`, `names()`) exposes Quran Lab's raw reference pack when needed, while `QuranRepository.loadBundled()` continues to power `quran_tarteel`'s `1..11` rule taxonomy and word alignment.
+  - `TajweedClientOptions(accelerator: false)` (`4.2.2+`) keeps the Neural Engine off on iOS when all takes should run on the CPU engine.
 
-- **Downloads, slow links, and network cuts:**
-  - `client.prefetch()` / `client.model()` downloads are **resumable** (inside a single call and across app restarts) and use whatever network is available.
+- **Downloads, slow links, cancellation, and network cuts:**
+  - `client.prefetch()` / `client.model()` downloads are **resumable** (inside a single call and across app restarts) and use whatever network is available. From `4.2.2+`, `client.model(onProgress: ...)` invokes `onProgress` only while bytes actually download (skipping prefetch when the model is already open or on-device).
+  - Call `await client.cancelDownload()` (`4.2.2+`) to cancel an in-flight `model()` or `prefetch()` download with `TajweedErrorCode.cancelled` while preserving partial files on disk for resumption.
   - The native/C SDK retries broken/stalled (30s) transfers internally (up to 5 times with growing backoff) and switches to backup CDN/API servers automatically before throwing `TajweedErrorCode.downloadFailed` or `TajweedErrorCode.needsConnection` (with `e.cause?.needs == TajweedErrorCause.needsModel` or `TajweedErrorCause.needsLease`).
   - Every file is checked against a signed manifest via SHA-256 (`checksumMismatch`, `signatureInvalid`, `modelInvalid`). If local files are corrupted, call `await client.removeModels()` and call `client.model()` again.
 
@@ -353,7 +353,7 @@ When shipping a production Flutter app (for example supporting fast take switchi
 Rapid stop/start cycles, screen disposal, or key switches can race native `TajweedClient` / `TajweedModel` create and close calls:
 
 - **Serialize native lifecycle ops** through a process-wide async lock queue (`_withNativeLock`), including `_pendingClientClose` awaits before reopening `TajweedClient.create(...)`.
-- **Attach explicit `.timeout(...)` guards** around `client.storage()`, `model.ensureReady()`, `model.open()`, `session.finish()`, and `session.cancel()` (closing timed-out clients safely on timeout or late disposal).
+- **Attach explicit `.timeout(...)` guards** around `client.storage()`, `client.model()`, `model.listen()` / `model.session()`, `session.finish()`, and `session.cancel()` (calling `client.cancelDownload()` or closing timed-out clients safely on timeout or late disposal).
 - **Guard streams with `minAcceptedEpoch`:**
   - Increment `_streamEpoch` on every take reset.
   - On **hard reset / manual ayah switch / dispose** (`resetBuffer()`), set `_minAcceptedEpoch = _streamEpoch` immediately and drop any buffered events whose `streamEpoch < _minAcceptedEpoch` so trailing frames from the previous ayah never highlight words in the new ayah.

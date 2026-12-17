@@ -8,6 +8,12 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
+## 1.2.1
+
+* **TajweedFormer SDK Sync (`^4.2.2`):** Updated `quranlab_tajweedformer` dependency constraint to `^4.2.2` (over Android `4.1.2`, iOS/Windows/Linux `4.1.1`, Web `4.1.2`, and Core `4.1.1-c4`), bringing busy-device chunk pacing fixes, Android keystore attestation fallbacks, safe Android `session.cancel()` stream closing without process termination, per-key config/model isolation, `TajweedClientOptions(accelerator: false)` for CPU-only iOS runs, `client.cancelDownload()`, smart `client.model(onProgress: ...)` skipping prefetch when already open or on-device, and non-blocking Windows/Linux `client.storage()` during downloads. Updated docs and example references to `4.2.2` and fixed API/AI guide symbol names.
+* **Matching System Improvements:** Made `MatchingStrictness.easy` (the default of `TrackerConfig.easy()`) more forgiving: higher path-cost tolerance for short, medium and long words (`0.32` / `0.36` / `0.38`) and for skipped words (`0.36`). Consonant substitutions are now priced by the model's own distribution (`-log P(reference | token)` from the top-K alternative probabilities, falling back to `-log(1 - confScore)` when no alternative was kept) instead of a flat acoustic cost behind hand-tuned gates; `MatchingPolicy.minAltProbThreshold` and `highConfidenceThreshold` were removed. Structural false-green guards (matched-consonant ratio, missing-consonant limits, acoustic-substitution caps) are unchanged.
+* **Real-Scenario Matching Tests:** Added `test/matching_system_test.dart` covering identity, benign fast-recitation variants, cross-word false positives, acoustic vs non-acoustic slips, and end-to-end sequencer runs over Surah 1 (exact, fast, and one omitted word).
+
 ## 1.2.0
 
 * **Documentation & README Refresh:** Updated `README.md` with the new banner, QuranLab model attribution, and improved presentation for Flutter & Dart developers.

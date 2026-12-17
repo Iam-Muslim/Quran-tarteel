@@ -1,6 +1,6 @@
 # `quran_tarteel` Documentation
 
-`quran_tarteel` wraps pure-Dart Quran alignment, deterministic Tajweed verification, and phonetic search around the official `quranlab_tajweedformer` SDK (`^4.2.1`).
+`quran_tarteel` wraps pure-Dart Quran alignment, deterministic Tajweed verification, and phonetic search around the official `quranlab_tajweedformer` SDK (`^4.2.2`).
 
 ## Guides
 

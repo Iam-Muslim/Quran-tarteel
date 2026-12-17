@@ -2,10 +2,10 @@
 // Pure-Dart Quran recitation alignment, deterministic Tajweed grading, and phonetic search.
 
 import 'dart:async';
+import 'dart:math';
 
 import 'src/config.dart';
 import 'src/core_types.dart';
-import 'src/dictation/transcript_normalizer.dart';
 import 'src/dictation/worker.dart';
 import 'src/reference/quran_repository.dart';
 import 'src/reference/words_phonemes_loader.dart';
@@ -63,7 +63,6 @@ export 'src/tajweed/tajweed_types.dart'
 class QuranScorer {
   final QuranRepository repository;
   final PhonemeAlignmentIsolate _isolate = PhonemeAlignmentIsolate();
-  late final TranscriptNormalizer _transcriptNormalizer;
 
   TrackerConfig _config;
   bool _isTajweed;
@@ -111,9 +110,7 @@ class QuranScorer {
     TrackerConfig config = const TrackerConfig(),
     bool isTajweed = true,
   })  : _config = config,
-        _isTajweed = isTajweed {
-    _transcriptNormalizer = TranscriptNormalizer(config: _config);
-  }
+        _isTajweed = isTajweed;
 
   void _requireActive() {
     if (_isDisposed) {
@@ -222,7 +219,6 @@ class QuranScorer {
     _pendingNewSegment = true;
     _currentSegmentId++;
     _confirmedTrimCharOffset = 0;
-    _transcriptNormalizer.reset();
 
     final List<String> phonemeWords = words.map((w) => w.phoneme).toList();
     final List<List<WordTajweedRule>> wordRules =
@@ -285,7 +281,6 @@ class QuranScorer {
     _pendingNewSegment = true;
     _currentSegmentId++;
     _confirmedTrimCharOffset = 0;
-    _transcriptNormalizer.reset();
     _isolate.jumpToWord(globalWordIndex);
   }
 
@@ -300,7 +295,6 @@ class QuranScorer {
         _lastStreamEpoch != null && result.streamEpoch != _lastStreamEpoch;
     final bool isNewSegment = _pendingNewSegment || epochChanged;
     if (isNewSegment) {
-      _transcriptNormalizer.reset();
       if (epochChanged && !_pendingNewSegment) {
         _currentSegmentId++;
       }
@@ -308,51 +302,67 @@ class QuranScorer {
     }
     _lastStreamEpoch = result.streamEpoch;
 
-    final normalized = _transcriptNormalizer.normalize(result);
-    if (normalized.isEmpty) return;
+    final int maxCount = min(result.tokens.length, result.timestamps.length);
+    if (maxCount == 0) return;
 
+    final StringBuffer textBuf = StringBuffer();
+    final List<double> timestamps = [];
+    final List<TokenNeuralAcoustics> acoustics = [];
+    final List<double>? sendTokenDurations = _isTajweed ? [] : null;
+    final List<double>? sendTokenStarts = _isTajweed ? [] : null;
+    final List<double>? sendTokenEnds = _isTajweed ? [] : null;
+
+    for (int i = 0; i < maxCount; i++) {
+      final String tok = result.tokens[i];
+      if (PhoneticSymbols.isControlToken(tok)) continue;
+
+      final double endTs = result.timestamps[i];
+      textBuf.write(tok);
+      timestamps.add(endTs);
+      acoustics.add(
+        i < result.neuralAcoustics.length
+            ? result.neuralAcoustics[i]
+            : const TokenNeuralAcoustics(),
+      );
+
+      if (_isTajweed) {
+        final double rawDur =
+            i < result.durations.length ? result.durations[i] : 0.0;
+        sendTokenStarts!.add(max(0.0, endTs - rawDur));
+        sendTokenEnds!.add(endTs);
+        sendTokenDurations!.add(
+          rawDur.clamp(0.020, _config.policy.maxTokenDurationAllowed),
+        );
+      }
+    }
+    if (timestamps.isEmpty) return;
+
+    final String fullText = textBuf.toString();
     final int baseOffset =
-        (!isNewSegment && _confirmedTrimCharOffset <= normalized.text.length)
+        (!isNewSegment && _confirmedTrimCharOffset <= fullText.length)
             ? _confirmedTrimCharOffset
             : 0;
-    final String sendText = baseOffset > 0
-        ? normalized.text.substring(baseOffset)
-        : normalized.text;
-    final List<double> charTs = normalized.charTimestamps;
-    final List<double> sendTs = baseOffset > 0
-        ? (baseOffset < charTs.length
-            ? charTs.sublist(baseOffset)
-            : const <double>[])
-        : charTs;
-    final List<TokenNeuralAcoustics> charNa = normalized.charNeuralAcoustics;
-    final List<TokenNeuralAcoustics> sendNa = baseOffset > 0
-        ? (baseOffset < charNa.length
-            ? charNa.sublist(baseOffset)
-            : const <TokenNeuralAcoustics>[])
-        : charNa;
-
-    List<int>? sendTokenIndices;
-    List<double>? sendTokenDurations;
-    List<double>? sendTokenStarts;
-    List<double>? sendTokenEnds;
-    if (_isTajweed) {
-      final List<int> charTi = normalized.charTokenIndices;
-      sendTokenIndices = baseOffset > 0
-          ? (baseOffset < charTi.length
-              ? charTi.sublist(baseOffset)
-              : const <int>[])
-          : charTi;
-      sendTokenDurations = normalized.durations;
-      sendTokenStarts = normalized.starts;
-      sendTokenEnds = normalized.ends;
+    final String sendText =
+        baseOffset > 0 ? fullText.substring(baseOffset) : fullText;
+    final List<double> sendTimestamps =
+        baseOffset > 0 ? timestamps.sublist(baseOffset) : timestamps;
+    if (sendTimestamps.isNotEmpty &&
+        result.audioElapsedSeconds != null &&
+        result.audioElapsedSeconds! > sendTimestamps.last) {
+      sendTimestamps[sendTimestamps.length - 1] = result.audioElapsedSeconds!;
     }
+    final List<TokenNeuralAcoustics> sendAcoustics =
+        baseOffset > 0 ? acoustics.sublist(baseOffset) : acoustics;
+    final List<int>? sendTokenIndices = _isTajweed
+        ? List<int>.generate(sendText.length, (i) => baseOffset + i)
+        : null;
 
     _pendingNewSegment = false;
     _isolate.syncStream(
       sendText,
-      sendTs,
+      sendTimestamps,
       isNewSegment,
-      sendNa,
+      sendAcoustics,
       sendTokenIndices,
       sendTokenDurations,
       sendTokenStarts,
@@ -369,7 +379,6 @@ class QuranScorer {
     _pendingNewSegment = true;
     _currentSegmentId++;
     _confirmedTrimCharOffset = 0;
-    _transcriptNormalizer.reset();
   }
 
   /// Toggles Tajweed evaluation mode at runtime.
@@ -386,7 +395,6 @@ class QuranScorer {
     _requireActive();
     final bool enabledNow = newConfig.enableDebugLogs && !_config.enableDebugLogs;
     _config = newConfig;
-    _transcriptNormalizer.config = newConfig;
     if (_isInitialized) {
       _isolate.updateConfig(newConfig);
     }

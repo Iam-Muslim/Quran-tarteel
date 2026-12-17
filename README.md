@@ -197,7 +197,7 @@ search.onSearchResult.listen((VoiceSearchResult? result) {
 | :--- | :--- |
 | **Android / iOS** | Apps key (`qlk_v1_...`) + `model.listen()` + `TajweedSessionBinder` (Android SDK 4.1.1+ buffers up to 60s of mic audio during slower inference). |
 | **Web** | Web key (`qlk_v1_...`) + `model.listen()`. Copy [`doc/web/sw.js`](https://github.com/Iam-Muslim/Quran-tarteel/blob/subhan-ALLAH/doc/web/sw.js) for COOP/COEP + cross-origin CDN passthrough. |
-| **Windows / Linux** | Desktop key (`qlk_v1_...`) + `TajweedClientOptions(appId: '...')` on unpackaged Windows + [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`^4.2.1`) or `model.session()` + `pumpPcm16`. |
+| **Windows / Linux** | Desktop key (`qlk_v1_...`) + `TajweedClientOptions(appId: '...')` on unpackaged Windows + [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`^4.2.2`) or `model.session()` + `pumpPcm16`. |
 | **Custom Mic / Raw Audio / WebRTC** | Custom `AudioRecorder().startStream(RecordConfig(..., autoGain: false, echoCancel: false, noiseSuppress: false))` -> `pumpPcm16(stream, session.pushInt16)`. Keep Android/iOS DSP flags `false` for solo recitation; see [doc/API_GUIDE.md](https://github.com/Iam-Muslim/Quran-tarteel/blob/subhan-ALLAH/doc/API_GUIDE.md#mode-c-custom-pcm-or-raw-audio-input-modelsession--pumppcm16). |
 | **Custom ASR Input** | Import [`package:quran_tarteel/scoring.dart`](https://github.com/Iam-Muslim/Quran-tarteel/blob/subhan-ALLAH/lib/scoring.dart) without live SDK session binding and feed `TranscriptionResult` into `QuranScorer.feedTranscript`. |
 
@@ -234,7 +234,7 @@ Full guides live in the [GitHub documentation folder](https://github.com/Iam-Mus
 ## Requirements
 
 1. **QuranLab API Key** (`qlk_v1_...` from [sdk.quranlab.ai](https://sdk.quranlab.ai)) — Apps key (Android/iOS), Web key (Web), or Desktop key (Windows/Linux).
-2. **Dart / Flutter SDK:** Dart `^3.11.0`, Flutter `>=3.44.0`, `quranlab_tajweedformer: ^4.2.1`.
+2. **Dart / Flutter SDK:** Dart `^3.11.0`, Flutter `>=3.44.0`, `quranlab_tajweedformer: ^4.2.2`.
 3. **Platform configuration** for `quranlab_tajweedformer`:
    - **Android:** `minSdk >= 26`
    - **iOS:** iOS 15+, `NSMicrophoneUsageDescription` in `Info.plist`, Swift Package Manager enabled, and simulator `EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`

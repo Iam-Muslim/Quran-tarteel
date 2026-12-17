@@ -92,7 +92,7 @@ void main() {
         ),
       ];
 
-      expect(TajweedTakeDecoder.formatDecodedText(tokens), 'ق ل');
+      expect(TajweedTakeDecoder.formatDecodedText(tokens), 'قل');
 
       // Qalqalah head at 20ms per frame: endFrame = (40+40)~/20 = 4, window [6, 18)
       final qalProbs = List<double>.filled(24, 0.05);
@@ -299,7 +299,7 @@ void main() {
           ],
           wordBarId: 7,
         ),
-        'ق ل',
+        'قل',
       );
     });
 

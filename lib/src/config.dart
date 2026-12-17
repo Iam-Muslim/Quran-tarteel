@@ -138,76 +138,74 @@ enum MatchingStrictness {
 }
 
 class MatchingPolicy {
-  final double defaultMaxPathCost;
-  final double shortWordPathCost;
-  final double mediumWordPathCost;
-  final double skipMaxPathCost;
+  final double minAcousticProb;
+  final double skipMinAcousticProb;
+  final double lowConfThreshold;
+  final int maxConsonantEdits;
+  final int maxVowelEdits;
+  final int maxRepeatedConsonants;
   final int maxSkipWords;
-  final double acousticConfusionCost;
-  final double minAltProbThreshold;
+  final double vowelEditCost;
   final double standardInsertionCost;
   final double standardDeletionCost;
   final double maxTokenDurationAllowed;
-  final int maxAcousticSubs;
-  final int minConsonantsForAcousticSub;
-  final int maxMissingConsonants;
-  final int minConsonantsForDrop;
-  final double minMatchedConsonantRatio;
+  final bool allowEdgeConsonantDeletion;
+  final bool allowInsertedConsonant;
+  final bool allowShortVowelSub;
 
   const MatchingPolicy({
-    this.defaultMaxPathCost = 0.28,
-    this.shortWordPathCost = 0.24,
-    this.mediumWordPathCost = 0.28,
-    this.skipMaxPathCost = 0.24,
+    this.minAcousticProb = 0.025,
+    this.skipMinAcousticProb = 0.06,
+    this.lowConfThreshold = 0.40,
+    this.maxConsonantEdits = 1,
+    this.maxVowelEdits = 3,
+    this.maxRepeatedConsonants = 2,
     this.maxSkipWords = 2,
-    this.acousticConfusionCost = 0.20,
-    this.minAltProbThreshold = 0.04,
-    this.standardInsertionCost = 0.80,
-    this.standardDeletionCost = 1.00,
+    this.vowelEditCost = 0.25,
+    this.standardInsertionCost = 0.95,
+    this.standardDeletionCost = 1.15,
     this.maxTokenDurationAllowed = 2.5,
-    this.maxAcousticSubs = 1,
-    this.minConsonantsForAcousticSub = 2,
-    this.maxMissingConsonants = 1,
-    this.minConsonantsForDrop = 5,
-    this.minMatchedConsonantRatio = 0.75,
+    this.allowEdgeConsonantDeletion = true,
+    this.allowInsertedConsonant = true,
+    this.allowShortVowelSub = true,
   });
+
+  bool get isExactMatch => maxConsonantEdits == 0 && maxVowelEdits == 0;
 
   factory MatchingPolicy.fromStrictness(MatchingStrictness strictness) =>
       switch (strictness) {
         MatchingStrictness.easy => const MatchingPolicy(
-            defaultMaxPathCost: 0.34,
-            shortWordPathCost: 0.30,
-            mediumWordPathCost: 0.34,
-            skipMaxPathCost: 0.32,
+            minAcousticProb: 0.005,
+            skipMinAcousticProb: 0.02,
+            lowConfThreshold: 0.55,
+            maxConsonantEdits: 2,
+            maxVowelEdits: 5,
+            maxRepeatedConsonants: 3,
             maxSkipWords: 3,
-            acousticConfusionCost: 0.18,
-            minAltProbThreshold: 0.03,
-            standardInsertionCost: 0.70,
-            standardDeletionCost: 0.85,
+            vowelEditCost: 0.20,
+            standardInsertionCost: 1.05,
+            standardDeletionCost: 1.20,
             maxTokenDurationAllowed: 3.0,
-            maxAcousticSubs: 1,
-            minConsonantsForAcousticSub: 1,
-            maxMissingConsonants: 1,
-            minConsonantsForDrop: 4,
-            minMatchedConsonantRatio: 0.70,
+            allowEdgeConsonantDeletion: true,
+            allowInsertedConsonant: true,
+            allowShortVowelSub: true,
           ),
         MatchingStrictness.normal => const MatchingPolicy(),
         MatchingStrictness.hard => const MatchingPolicy(
-            defaultMaxPathCost: 0.20,
-            shortWordPathCost: 0.18,
-            mediumWordPathCost: 0.20,
-            skipMaxPathCost: 0.18,
+            minAcousticProb: 1.00,
+            skipMinAcousticProb: 1.00,
+            lowConfThreshold: 0.0,
+            maxConsonantEdits: 0,
+            maxVowelEdits: 0,
+            maxRepeatedConsonants: 0,
             maxSkipWords: 1,
-            acousticConfusionCost: 0.30,
-            minAltProbThreshold: 0.08,
+            vowelEditCost: 0.30,
             standardInsertionCost: 1.00,
             standardDeletionCost: 1.00,
             maxTokenDurationAllowed: 2.0,
-            maxAcousticSubs: 1,
-            minConsonantsForAcousticSub: 3,
-            maxMissingConsonants: 0,
-            minConsonantsForDrop: 5,
-            minMatchedConsonantRatio: 1.0,
+            allowEdgeConsonantDeletion: false,
+            allowInsertedConsonant: false,
+            allowShortVowelSub: false,
           ),
       };
 
@@ -216,39 +214,37 @@ class MatchingPolicy {
       identical(this, other) ||
       other is MatchingPolicy &&
           runtimeType == other.runtimeType &&
-          defaultMaxPathCost == other.defaultMaxPathCost &&
-          shortWordPathCost == other.shortWordPathCost &&
-          mediumWordPathCost == other.mediumWordPathCost &&
-          skipMaxPathCost == other.skipMaxPathCost &&
+          minAcousticProb == other.minAcousticProb &&
+          skipMinAcousticProb == other.skipMinAcousticProb &&
+          lowConfThreshold == other.lowConfThreshold &&
+          maxConsonantEdits == other.maxConsonantEdits &&
+          maxVowelEdits == other.maxVowelEdits &&
+          maxRepeatedConsonants == other.maxRepeatedConsonants &&
           maxSkipWords == other.maxSkipWords &&
-          acousticConfusionCost == other.acousticConfusionCost &&
-          minAltProbThreshold == other.minAltProbThreshold &&
+          vowelEditCost == other.vowelEditCost &&
           standardInsertionCost == other.standardInsertionCost &&
           standardDeletionCost == other.standardDeletionCost &&
           maxTokenDurationAllowed == other.maxTokenDurationAllowed &&
-          maxAcousticSubs == other.maxAcousticSubs &&
-          minConsonantsForAcousticSub == other.minConsonantsForAcousticSub &&
-          maxMissingConsonants == other.maxMissingConsonants &&
-          minConsonantsForDrop == other.minConsonantsForDrop &&
-          minMatchedConsonantRatio == other.minMatchedConsonantRatio;
+          allowEdgeConsonantDeletion == other.allowEdgeConsonantDeletion &&
+          allowInsertedConsonant == other.allowInsertedConsonant &&
+          allowShortVowelSub == other.allowShortVowelSub;
 
   @override
   int get hashCode => Object.hash(
-        defaultMaxPathCost,
-        shortWordPathCost,
-        mediumWordPathCost,
-        skipMaxPathCost,
+        minAcousticProb,
+        skipMinAcousticProb,
+        lowConfThreshold,
+        maxConsonantEdits,
+        maxVowelEdits,
+        maxRepeatedConsonants,
         maxSkipWords,
-        acousticConfusionCost,
-        minAltProbThreshold,
+        vowelEditCost,
         standardInsertionCost,
         standardDeletionCost,
         maxTokenDurationAllowed,
-        maxAcousticSubs,
-        minConsonantsForAcousticSub,
-        maxMissingConsonants,
-        minConsonantsForDrop,
-        minMatchedConsonantRatio,
+        allowEdgeConsonantDeletion,
+        allowInsertedConsonant,
+        allowShortVowelSub,
       );
 }
 
@@ -404,16 +400,6 @@ class TrackerConfig {
         tajweed: tajweed,
         enableDebugLogs: enableDebugLogs,
       );
-
-  double get defaultMaxPathCost => policy.defaultMaxPathCost;
-  double get shortWordPathCost => policy.shortWordPathCost;
-  double get mediumWordPathCost => policy.mediumWordPathCost;
-  int get maxSkipWords => policy.maxSkipWords;
-  double get acousticConfusionCost => policy.acousticConfusionCost;
-  double get minAltProbThreshold => policy.minAltProbThreshold;
-  double get standardInsertionCost => policy.standardInsertionCost;
-  double get standardDeletionCost => policy.standardDeletionCost;
-  double get maxTokenDurationAllowed => policy.maxTokenDurationAllowed;
 
   TrackerConfig copyWith({
     RecitationSpeed? recitationSpeed,

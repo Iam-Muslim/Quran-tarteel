@@ -1,6 +1,6 @@
 // example/lib/main.dart
 // Real-time Quran Recitation Tracking, Tajweed Verification & Voice Navigation Engine Demo
-// Powered by quran_tarteel (TajweedFormer V4 / Quran Lab SDK 4.2.1)
+// Powered by quran_tarteel (TajweedFormer V4 / Quran Lab SDK 4.2.2)
 
 import 'dart:async';
 import 'dart:convert';

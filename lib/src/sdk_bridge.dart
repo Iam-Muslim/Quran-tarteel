@@ -39,7 +39,8 @@ class TajweedTakeDecoder {
   final double minKeepProb;
 
   final List<double> _qalqalahFrameProbs = [];
-  final List<Map<int, double>> _altProbs = [];
+  final List<({String name, int firstMs, int lastMs, Map<int, double> probs})>
+      _altProbs = [];
   int? _qalqalahFrameMs;
   int _lastChunkFirstFrame = -1;
 
@@ -275,20 +276,24 @@ class TajweedTakeDecoder {
         _qalqalahFrameProbs[chunkOffset + f] =
             qalqalahHead.at(f, 1) + qalqalahHead.at(f, 2);
       }
+      if (_qalqalahFrameProbs.length > needed) {
+        _qalqalahFrameProbs.removeRange(needed, _qalqalahFrameProbs.length);
+      }
     }
 
     final int count = decoded.tokens.length;
-    final List<String> tokenStrings = List<String>.filled(count, '');
-    final List<double> timestamps = List<double>.filled(count, 0.0);
-    final List<double> tokenDurations = List<double>.filled(count, 0.0);
-    final List<TokenNeuralAcoustics> tokenAcoustics =
-        List<TokenNeuralAcoustics>.filled(count, const TokenNeuralAcoustics());
+    final List<String> tokenStrings = [];
+    final List<double> timestamps = [];
+    final List<double> tokenDurations = [];
+    final List<TokenNeuralAcoustics> tokenAcoustics = [];
 
     for (int i = 0; i < count; i++) {
       final token = decoded.tokens[i];
-      tokenStrings[i] = token.name;
-      timestamps[i] = (token.lastMs + baseFrameMs) / 1000.0;
-      tokenDurations[i] = (token.lastMs + baseFrameMs - token.firstMs) / 1000.0;
+      if (token.id == vocab.wordBar ||
+          token.id == vocab.blank ||
+          PhoneticSymbols.isControlToken(token.name)) {
+        continue;
+      }
 
       final double qalScore =
           (qalqalahHead != null && _qalqalahFrameProbs.isNotEmpty)
@@ -302,10 +307,15 @@ class TajweedTakeDecoder {
               : 0.0;
 
       Map<int, double> altProbs = const {};
-      if (i < _altProbs.length && token.lastMs < startMs) {
-        altProbs = _altProbs[i];
+      final cached = i < _altProbs.length ? _altProbs[i] : null;
+      if (cached != null &&
+          token.lastMs < startMs &&
+          cached.name == token.name &&
+          cached.firstMs == token.firstMs &&
+          cached.lastMs == token.lastMs) {
+        altProbs = cached.probs;
       } else {
-        final extracted = extractTokenAltProbs(
+        altProbs = extractTokenAltProbs(
           token: token,
           frames: decoded.frames,
           vocabNames: vocab.names,
@@ -314,26 +324,36 @@ class TajweedTakeDecoder {
           minKeepProb: minKeepProb,
           frameMs: baseFrameMs,
         );
-        if (extracted.isNotEmpty) {
-          altProbs = extracted;
-          while (_altProbs.length <= i) {
-            _altProbs.add(const {});
-          }
-          _altProbs[i] = altProbs;
-        } else if (i < _altProbs.length) {
-          altProbs = _altProbs[i];
+        while (_altProbs.length <= i) {
+          _altProbs.add(
+            const (name: '', firstMs: -1, lastMs: -1, probs: <int, double>{}),
+          );
         }
+        _altProbs[i] = (
+          name: token.name,
+          firstMs: token.firstMs,
+          lastMs: token.lastMs,
+          probs: altProbs,
+        );
       }
 
-      tokenAcoustics[i] = TokenNeuralAcoustics(
-        qalqalahScore: qalScore,
-        confScore: token.confidence,
-        altProbs: altProbs,
+      tokenStrings.add(token.name);
+      timestamps.add((token.lastMs + baseFrameMs) / 1000.0);
+      tokenDurations.add((token.lastMs + baseFrameMs - token.firstMs) / 1000.0);
+      tokenAcoustics.add(
+        TokenNeuralAcoustics(
+          qalqalahScore: qalScore,
+          confScore: token.confidence,
+          altProbs: altProbs,
+        ),
       );
+    }
+    if (_altProbs.length > count) {
+      _altProbs.removeRange(count, _altProbs.length);
     }
 
     return TranscriptionResult(
-      text: formatDecodedText(decoded.tokens, wordBarId: vocab.wordBar),
+      text: tokenStrings.join(''),
       isFinal: decoded.isFinal,
       startTime: startMs,
       tokens: tokenStrings,
@@ -345,9 +365,8 @@ class TajweedTakeDecoder {
     );
   }
 
-  /// Formats [TajweedDecoded.tokens] into continuous word-grouped phonetic text:
-  /// word bar `|` (or [wordBarId]) becomes a single space `' '` and phonemes
-  /// within a word are joined directly.
+  /// Formats [TajweedDecoded.tokens] into continuous phonetic text without spaces,
+  /// stripping word bars (`|` / [wordBarId]) and CTC control tokens.
   static String formatDecodedText(
     List<TajweedToken> tokens, {
     int? wordBarId,
@@ -355,15 +374,13 @@ class TajweedTakeDecoder {
     final buf = StringBuffer();
     for (final token in tokens) {
       final String tok = token.name;
-      if ((wordBarId != null && token.id == wordBarId) || tok == '|') {
-        if (buf.isNotEmpty && !buf.toString().endsWith(' ')) {
-          buf.write(' ');
-        }
-      } else if (!PhoneticSymbols.isControlToken(tok)) {
-        buf.write(tok);
+      if ((wordBarId != null && token.id == wordBarId) ||
+          PhoneticSymbols.isControlToken(tok)) {
+        continue;
       }
+      buf.write(tok);
     }
-    return buf.toString().trimRight();
+    return buf.toString();
   }
 
   /// Extracts `P(burst) = mean of attr_qalqalah[:,1] + attr_qalqalah[:,2]` over

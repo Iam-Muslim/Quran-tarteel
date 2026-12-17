@@ -777,8 +777,7 @@ class TajweedEngine {
     int lastCode = -1;
     for (int i = 0; i < text.length; i++) {
       final int code = text.codeUnitAt(i);
-      if (PhoneticSymbols.isVowelChar(code) ||
-          code == PhoneticSymbols.wordBarCodeUnit) {
+      if (PhoneticSymbols.isVowelChar(code)) {
         continue;
       }
       if (code == lastCode) continue;
