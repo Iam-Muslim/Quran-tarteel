@@ -41,12 +41,14 @@ final model = await client.model();
 final repo = await QuranRepository.loadBundled();
 
 // 3. Configure and start QuranScorer
+final calibration = TajweedTakeDecoder.resolveCalibrationProfile(model);
 final qalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(model);
 final scorer = QuranScorer(
   repository: repo,
   isTajweed: true,
-  config: TrackerConfig(
-    recitationSpeed: RecitationSpeed.normal,
+  config: TrackerConfig.general(
+    speed: RecitationSpeed.normal,
+    calibration: calibration,
     tajweed: TajweedConfig(qalqalahTau: qalqalahTau),
   ),
 );
@@ -92,7 +94,8 @@ If your app already creates `TajweedClient`, holds a `TajweedModel`, and starts 
    ```dart
    final scorer = QuranScorer(
      repository: repo,
-     config: TrackerConfig(
+     config: TrackerConfig.general(
+       calibration: TajweedTakeDecoder.resolveCalibrationProfile(model),
        tajweed: TajweedConfig(
          qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
        ),
@@ -222,16 +225,22 @@ scorer.feedTranscript(transcriptionResult);
 ## 4. Configuration Reference
 
 ### `TrackerConfig`
-Presets:
-- `const TrackerConfig()` / `TrackerConfig.normal()`: `RecitationSpeed.normal`, `MatchingStrictness.normal`, `enableAutoReanchor: false`
-- `TrackerConfig.fast()`: `RecitationSpeed.fast`, `MatchingStrictness.easy`, `enableAutoReanchor: true`
-- `TrackerConfig.easy()`: `RecitationSpeed.fast`, `MatchingStrictness.easy`, `enableAutoReanchor: false`
-- `TrackerConfig.strict()`: `RecitationSpeed.slow`, `MatchingStrictness.hard`, `enableAutoReanchor: false`
+
+Presets (choose the right one for your reciter and grading goal):
+
+| Preset | Factory | `matchingStrictness` | Best For |
+| :--- | :--- | :--- | :--- |
+| **`beginner`** (easy) | `TrackerConfig.beginner(...)` | `MatchingStrictness.beginner` | **Very fast recitation** and **weaker or non-native accents**. Widest Stage-1 edit caps with Stage-2 acoustic rejection disabled so learners don't hit false reds. |
+| **`general`** (normal — default) | `const TrackerConfig()` / `TrackerConfig.general(...)` | `MatchingStrictness.general` | **Normal, everyday recitation**. Balanced Stage-1 edit caps with Stage-2 CTC verification against `word.presets.strict.tau`. |
+| **`strict`** | `TrackerConfig.strict(...)` | `MatchingStrictness.strict` | **Professional or slow recitation**, or when **grading each word strictly**. Requires exact consonants, tight vowel tolerance, no trailing consonant deletion, and Stage-2 Bayes-tie (`0.0` nats) verification. |
+
+All three preset factories default to `speed: RecitationSpeed.normal` and `enableAutoReanchor: false` — pass `speed:` and `enableAutoReanchor:` explicitly when needed. Always pass `calibration: TajweedTakeDecoder.resolveCalibrationProfile(model)` (unless supplying a custom `policy`).
 
 Fields:
-- `recitationSpeed` (`RecitationSpeed`: `fast`, `normal`, `slow`): Selects harakat duration thresholds in `TajweedEngine`.
-- `matchingStrictness` (`MatchingStrictness`: `easy`, `normal`, `hard`): Selects default `MatchingPolicy` when `policy` is `null`.
-- `policy` (`MatchingPolicy?`): Explicit DTW & consonant gate overrides.
+- `recitationSpeed` (`RecitationSpeed`: `fast`, `normal`, `slow`): Selects harakat duration thresholds in `TajweedEngine`. Separate from `matchingStrictness`.
+- `matchingStrictness` (`MatchingStrictness`: `strict`, `general`, `beginner`): Selects the Stage-1 `MatchingPolicy` (when `policy` is `null`) and Stage-2 CTC verification mode.
+- `calibration` (`CalibrationProfile?`): Calibrated model thresholds and chunk timing from `TajweedTakeDecoder.resolveCalibrationProfile(model)`. Required unless an explicit `policy` is provided.
+- `policy` (`MatchingPolicy?`): Explicit Stage-1 alignment cost and edit-cap overrides.
 - `enableAutoReanchor` (`bool`, default `false`): Enables forward recovery when dictation stalls.
 - `reanchorStallThreshold` (`int`, default `100`): Minimum unconsumed phonetic chars before auto-reanchor probes.
 - `reanchor` (`ReanchorPolicy`): Fine-grained query window and ambiguity thresholds.
@@ -240,29 +249,25 @@ Fields:
 
 ### `MatchingPolicy` Defaults by `MatchingStrictness`
 
-| Field | `easy` | `normal` (default) | `hard` |
+| Field | `beginner` (easy) | `general` (normal, default) | `strict` |
 | :--- | :---: | :---: | :---: |
-| `defaultMaxPathCost` | `0.38` | `0.30` | `0.22` |
-| `shortWordPathCost` (<=2 cons) | `0.32` | `0.26` | `0.20` |
-| `mediumWordPathCost` (<=4 cons) | `0.36` | `0.30` | `0.22` |
-| `skipMaxPathCost` | `0.36` | `0.25` | `0.18` |
-| `maxSkipWords` | `2` | `2` | `1` |
-| `acousticConfusionCost` | `0.15` | `0.20` | `0.35` |
-| `standardInsertionCost` | `0.60` | `0.75` | `1.00` |
-| `standardDeletionCost` | `0.80` | `1.00` | `1.00` |
-| `maxTokenDurationAllowed` (s) | `3.0` | `2.5` | `2.0` |
-| `enforceAcousticOverlapLimit` | `false` | `true` | `true` |
-| `minConsonantsForAcousticOverlap` | `2` | `2` | `3` |
-| `allowSingleLowConfSlipOnLongWords` | `true` | `true` | `false` |
-| `maxLowConfNonAcousticSubs` | `2` | `1` | `1` |
-| `allowMissingConsonantOnLongWords` | `true` | `true` | `false` |
-| `minMatchedConsonantRatio` | `0.55` | `0.65` | `0.65` |
+| `maxConsonantEdits` | `4` | `3` | `0` |
+| `maxVowelEdits` | `14` | `10` | `2` |
+| `maxSkipWords` | `3` | `3` | `3` |
+| `vowelEditCost` | `1.35` | `1.35` | `1.35` |
+| `vowelSubCost` | `2.05` | `2.05` | `2.05` |
+| `longToShortCost` | `0.70` | `0.70` | `0.70` |
+| `consonantEditCost` | `2.25` | `2.25` | `2.25` |
+| `maxTotalCost` | `9.0` | `6.5` | `2.5` |
+| `allowTrailingConsonantDeletion` | `true` | `true` | `false` |
+| `capConsonantEditsByWordLength` | `false` | `true` | `true` |
+| **Stage-2 CTC LLR verification** | Disabled (`null`) | `word.presets.strict.tau` | Bayes tie (`0.0` nats; unverified edits rejected) |
 
-Structural word-gate invariants enforced by `QuranDictationMatcher`:
-- Terminal deleted Madd (2+ deleted Madd chars at word end) fails matching so held endings aren't prematurely committed.
-- Deleting the last consonant always fails matching; deleting the first consonant when `matchStart > 0` fails matching.
-- Consonant substitutions are priced by the model’s own distribution (`-log P(reference | token)` from the top-K alternative probabilities, or `-log(1 - confScore)` when no alternative was kept); substitutions with no acoustic evidence remain hard mismatches.
-- Words with multiple acceptable Tajweed/Waqf/Wasl pronunciations (`surahWordForms` from `words_phonemes.json`) are evaluated against canonical + alternate forms via `VariantWordMatcher`.
+> **Recommendation for developers:** Default to `TrackerConfig.general(...)` for most users. Switch to `TrackerConfig.beginner(...)` if users recite very fast or have weaker/non-native accents where false reds hurt UX. Switch to `TrackerConfig.strict(...)` for professional/slow recitation or strict word-by-word grading where wrong words must not pass as green.
+
+Two-stage matching invariants:
+- **Stage 1 (`QuranDictationMatcher`):** Evaluates words (plus alternate Tajweed/Waqf/Wasl pronunciations from `words_phonemes.json` via `VariantWordMatcher`) using token-level edits (`longToShortCost`, `vowelEditCost`, `vowelSubCost`, `consonantEditCost`), enforcing `maxConsonantEdits`, `maxVowelEdits`, `maxTotalCost`, and `allowTrailingConsonantDeletion`.
+- **Stage 2 (`CtcWordScorer`):** For candidate words with edits (when `matchingStrictness != MatchingStrictness.beginner` and `calibration.wordValidated` is true), computes fused dual-head CTC forward log-likelihood ratios across `log_probs` and `inter1_log_probs` against the preset's threshold above. In `strict` mode, unverified edits are rejected (`strictUnverifiedEdit`).
 
 ---
 

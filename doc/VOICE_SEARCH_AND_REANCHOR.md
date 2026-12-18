@@ -94,12 +94,13 @@ Lifecycle: call `search.clear()` between queries (or on page turns) and `search.
 During active recitation, minor word skips (`1..2` words) are handled immediately inside `DictationSequencer` if the skipped word + the *next* word both match within `skipThreshold` (`min(defaultMaxPathCost, skipMaxPathCost)`). When a reciter jumps further ahead in the Surah (skipping an ayah, resuming after a pause elsewhere in the Surah, etc.), local word matching stalls and unconsumed ASR characters accumulate.
 
 ### Enabling Auto-Reanchor
-Auto-reanchor is **off by default** in `TrackerConfig()` / `TrackerConfig.normal()`. Enable it explicitly (or use `TrackerConfig.fast()`):
+Auto-reanchor is **off by default** in all `TrackerConfig` presets (`TrackerConfig.beginner()`, `TrackerConfig.general()`, `TrackerConfig.strict()`). Enable it explicitly:
 
 ```dart
 final scorer = QuranScorer(
   repository: repo,
-  config: TrackerConfig(
+  config: TrackerConfig.general(
+    calibration: TajweedTakeDecoder.resolveCalibrationProfile(model),
     enableAutoReanchor: true,
     reanchorStallThreshold: 40, // default is 100 normalized phonetic chars
     reanchor: const ReanchorPolicy(),

@@ -49,7 +49,7 @@ Want to see `quran_tarteel` wired into a complete real-time recitation app befor
 
 `quran_tarteel` separates **Quranic matching logic** from your **UI and state management**. You keep full ownership of your Mushaf rendering, audio UX, and QuranLab SDK lifecycle while getting a battle-tested engine out of the box:
 
-- **Strong Word Matching & Alignment Engine (`QuranScorer`):** Aligns streaming phoneme output from [`quranlab_tajweedformer`](https://pub.dev/packages/quranlab_tajweedformer) (TajweedFormer V4) against the bundled Quran phonetic reference (`assets/words_phonemes.json`) inside a background worker (`Isolate` on IO, async stream on Web). Supports pronunciation variants, strictness levels (`MatchingStrictness`), recitation speeds (`RecitationSpeed`), and forward skipping up to `maxSkipWords`.
+- **Strong Word Matching & Alignment Engine (`QuranScorer`):** Aligns streaming phoneme output from [`quranlab_tajweedformer`](https://pub.dev/packages/quranlab_tajweedformer) (TajweedFormer V4) against the bundled Quran phonetic reference (`assets/words_phonemes.json`) inside a background worker (`Isolate` on IO, async stream on Web). Supports pronunciation variants, calibrated matching presets (`MatchingStrictness`: `strict`, `general`, `beginner`), Tajweed recitation speeds (`RecitationSpeed`), and forward skipping up to `maxSkipWords`.
 - **Optional Real-Time Tajweed Checking (`isTajweed` / `TajweedConfig`):** Run pure fast word tracking or enable deterministic per-word checking across:
   - **Tashkeel** (`checkTashkeel`) — vowel & diacritic accuracy
   - **Madd** (`checkMadd`) — elongation rule & duration grading
@@ -107,10 +107,13 @@ final model = await client.model(
 final repo = await QuranRepository.loadBundled();
 
 // 3. Start QuranScorer (set isTajweed: true for Tajweed checking, or false for word matching only):
+// Choose TrackerConfig.beginner() / TrackerConfig.general() / TrackerConfig.strict() for your use case.
+final calibration = TajweedTakeDecoder.resolveCalibrationProfile(model);
 final scorer = QuranScorer(
   repository: repo,
   isTajweed: true,
-  config: TrackerConfig(
+  config: TrackerConfig.general(
+    calibration: calibration,
     tajweed: TajweedConfig(
       checkTashkeel: true,
       checkMadd: true,
@@ -148,6 +151,18 @@ await binder.finishAndFlush(session);
 ```
 
 Want to toggle Tajweed checks dynamically at runtime? Call `scorer.setTajweedMode(false)` for pure word matching or `scorer.updateTajweedConfig(...)` to enable/disable individual checks (`checkTashkeel`, `checkMadd`, `checkGhunnah`, `checkShaddah`, `checkQalqalah`).
+
+#### Choosing the Right Matching Preset (`MatchingStrictness`)
+
+Pick the preset that matches your users and grading goal (always pass `calibration: TajweedTakeDecoder.resolveCalibrationProfile(model)` unless you supply a custom `MatchingPolicy`):
+
+| Preset | Factory | Best For | Behavior |
+| :--- | :--- | :--- | :--- |
+| `beginner` (easy) | `TrackerConfig.beginner(...)` | **Very fast recitation** and **weaker or non-native accents** | Widest edit tolerance (`maxConsonantEdits: 4`, `maxVowelEdits: 14`, no word-length cap) and Stage-2 CTC rejection disabled to avoid false reds. |
+| `general` (normal — default) | `TrackerConfig.general(...)` | **Normal, everyday recitation** | Balanced tolerance (`maxConsonantEdits: 3`, `maxVowelEdits: 10`) with Stage-2 CTC verification (`word.presets.strict.tau`) to avoid false reds while filtering high-confidence wrong words. |
+| `strict` | `TrackerConfig.strict(...)` | **Professional or slow recitation**, or **strict word-by-word grading** | Requires exact consonants (`maxConsonantEdits: 0`), tight vowel tolerance (`maxVowelEdits: 2`), disallows trailing consonant deletion, and applies Stage-2 Bayes-tie (`0.0` nats) verification. |
+
+> **Tip:** `MatchingStrictness` (`strict`, `general`, `beginner`) controls **word matching tolerance**. `RecitationSpeed` (`slow`, `normal`, `fast`) is separate and only adjusts **Tajweed harakat duration thresholds** (e.g., Madd/Ghunnah timing).
 
 ### 3. Already Using `quranlab_tajweedformer` Directly?
 

@@ -134,15 +134,30 @@ class TajweedConfig {
       );
 }
 
-/// Author-calibrated detector presets from `calibration.json -> word.presets`.
+/// Author-calibrated matching presets from `calibration.json -> word.presets`.
+///
+/// Choose the preset that fits your reciter and grading goal:
+/// - [beginner] (easy): Best for **very fast recitation** and **weaker or
+///   non-native accents**. Widest Stage-1 edit tolerance and Stage-2 CTC
+///   rejection disabled for zero acoustic false reds.
+/// - [general] (normal — default): Best for **normal, everyday recitation**.
+///   Balanced Stage-1 tolerance with Stage-2 CTC verification against
+///   `word.presets.strict.tau`.
+/// - [strict]: Best for **professional or slow recitation**, or when **grading
+///   each word strictly**. Exact consonants required (`maxConsonantEdits: 0`),
+///   tight vowel tolerance, and Stage-2 Bayes-tie (`0.0` nat) verification.
+///
+/// Note: Keep [MatchingStrictness] separate from [RecitationSpeed] (`slow`,
+/// `normal`, `fast`), which controls Tajweed harakat duration thresholds.
 enum MatchingStrictness {
-  /// `strict`: highest evidence bar (fewest false flags).
+  /// `strict`: for professional or slow recitation, or strict word-by-word grading.
+  /// Requires exact consonants with minimal vowel tolerance and Stage-2 Bayes-tie verification.
   strict,
 
-  /// `general`: default balanced preset.
+  /// `general`: default balanced preset for normal, everyday recitation.
   general,
 
-  /// `beginner`: lowest tau (catches more mistakes).
+  /// `beginner`: easy/forgiving preset for very fast recitation and weaker or non-native accents.
   beginner,
 }
 
@@ -176,9 +191,12 @@ class MatchingPolicy {
   bool get isExactMatch => maxConsonantEdits == 0 && maxVowelEdits == 0;
 
   /// Builds Stage-1 DP candidate policy aligned to the three presets:
-  /// - `strict`: no false greens (exact consonants + tight vowel cap + Stage-2 `sites.balanced`).
-  /// - `general`: no false reds with small false-green allowance (Stage-2 `word.presets.strict.tau`).
-  /// - `beginner`: zero false reds (widest Stage-1 caps, no Stage-2 rejection).
+  /// - `strict`: professional/slow recitation or strict word grading (exact
+  ///   consonants + tight vowel cap + Stage-2 Bayes tie `0.0` nats).
+  /// - `general`: normal everyday recitation (balanced edits + Stage-2
+  ///   `word.presets.strict.tau`).
+  /// - `beginner`: very fast recitation or weaker accents (widest Stage-1 caps,
+  ///   Stage-2 rejection disabled).
   factory MatchingPolicy.fromCalibration(
     CalibrationProfile profile, {
     MatchingStrictness strictness = MatchingStrictness.general,
@@ -367,6 +385,8 @@ class TrackerConfig {
     return wait;
   }
 
+  /// Strict preset for **professional or slow recitation**, or when **grading
+  /// each word strictly** (exact consonants, tight vowel cap, Stage-2 Bayes-tie check).
   factory TrackerConfig.strict({
     RecitationSpeed speed = RecitationSpeed.normal,
     MatchingPolicy? policy,
@@ -389,6 +409,7 @@ class TrackerConfig {
         enableDebugLogs: enableDebugLogs,
       );
 
+  /// Default balanced preset for **normal, everyday recitation**.
   factory TrackerConfig.general({
     RecitationSpeed speed = RecitationSpeed.normal,
     MatchingPolicy? policy,
@@ -411,6 +432,8 @@ class TrackerConfig {
         enableDebugLogs: enableDebugLogs,
       );
 
+  /// Forgiving (easy) preset for **very fast recitation** and **weaker or
+  /// non-native accents** (widest edit caps, Stage-2 rejection disabled).
   factory TrackerConfig.beginner({
     RecitationSpeed speed = RecitationSpeed.normal,
     MatchingPolicy? policy,
