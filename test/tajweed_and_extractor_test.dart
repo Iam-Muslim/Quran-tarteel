@@ -61,6 +61,45 @@ void main() {
       // 0.04 base + gapBefore(0.20) + gapAfter(0.16) = 0.40s
       expect(ghunnahDur, closeTo(0.40, 1e-6));
     });
+
+    test('bounds word-final Madd duration using nextTokenStart when sliced', () {
+      const wordEndMaddSpan = PhoneticSpan(
+        refStart: 1,
+        refEnd: 3,
+        refText: 'uu',
+        baseChar: 'u',
+        ruleType: TajweedRuleType.maddNormal,
+        rule: MaddRule(goldenLen: 2),
+      );
+
+      // Without nextTokenStart at live frontier, returns null rather than leaking.
+      expect(
+        SpanDurationCalculator.measure(
+          span: wordEndMaddSpan,
+          touchedTokens: {1},
+          wordRefEnd: 3,
+          tokenDurations: [0.06, 0.06],
+          tokenStarts: [0.00, 0.06],
+          tokenEnds: [0.06, 0.12],
+          trackingTimestamps: [0.12],
+        ),
+        isNull,
+      );
+
+      // With nextTokenStart=0.30, ignores trailing trackingTimestamps=0.95.
+      final bounded = SpanDurationCalculator.measure(
+        span: wordEndMaddSpan,
+        touchedTokens: {1},
+        wordRefEnd: 3,
+        tokenDurations: [0.06, 0.06],
+        tokenStarts: [0.00, 0.06],
+        tokenEnds: [0.06, 0.12],
+        trackingTimestamps: [0.12, 0.95],
+        nextTokenStart: 0.30,
+      );
+      // 0.06 base + (0.30 - 0.12) = 0.24s
+      expect(bounded, closeTo(0.24, 1e-6));
+    });
   });
 
   group('TajweedTakeDecoder standalone model output extraction', () {

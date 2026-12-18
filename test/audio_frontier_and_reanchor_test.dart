@@ -3,55 +3,9 @@ import 'package:quran_tarteel/quran_tarteel.dart';
 import 'package:quran_tarteel/src/dictation/auto_reanchor.dart';
 import 'package:quran_tarteel/src/dictation/sequencer.dart';
 import 'package:quran_tarteel/src/dictation/worker.dart';
-import 'package:quran_tarteel/src/tajweed/tajweed_engine.dart';
 
 void main() {
-  group('HeldFrontierShield & AutoReanchorFinder', () {
-    test('holds word ending with Madd at live frontier and releases next word', () {
-      const refPhonemes = 'مaa';
-      final trace = [
-        const PhonemeGroupAlignment(
-            opType: AlignmentOp.match, refIdx: 0, predIdx: 0),
-        const PhonemeGroupAlignment(
-            opType: AlignmentOp.match, refIdx: 1, predIdx: 1),
-        const PhonemeGroupAlignment(
-            opType: AlignmentOp.match, refIdx: 2, predIdx: 2),
-      ];
-      const rules = [WordTajweedRule(ruleId: 1, goldenLen: 2)];
-      const charClasses = [0, 1, 1];
-
-      final held = HeldFrontierShield.shouldHold(
-        trace: trace,
-        refPhonemes: refPhonemes,
-        refEnd: refPhonemes.length,
-        charRuleClasses: charClasses,
-        wordRules: rules,
-        tajweedConfig: const TajweedConfig(),
-        asrCharAnchor: 0,
-        segmentTimestamps: const [0.10, 0.14, 0.18],
-        segmentCharTokenIndices: const [0, 1, 2],
-        segmentTokenStarts: const [0.06, 0.10, 0.14],
-        segmentTokenEnds: const [0.10, 0.14, 0.18],
-        checkFrontier: true,
-      );
-      expect(held, isTrue);
-
-      final released = HeldFrontierShield.shouldHold(
-        trace: trace,
-        refPhonemes: refPhonemes,
-        refEnd: refPhonemes.length,
-        charRuleClasses: charClasses,
-        wordRules: rules,
-        tajweedConfig: const TajweedConfig(),
-        asrCharAnchor: 0,
-        segmentTimestamps: const [0.10, 0.14, 0.18],
-        segmentCharTokenIndices: const [0, 1, 2],
-        segmentTokenStarts: const [0.06, 0.10, 0.14],
-        segmentTokenEnds: const [0.10, 0.14, 0.18],
-        checkFrontier: false,
-      );
-      expect(released, isFalse);
-    });
+  group('AutoReanchorFinder', () {
 
     test('AutoReanchorFinder recovers unique forward jump and blocks Mutashabihat', () {
       final words = ['أaو', 'بiس', 'مaa', 'لaهu', 'قuل', 'هuوaلaهuأaحaد'];

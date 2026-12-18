@@ -26,6 +26,7 @@ class SetSurahReferenceCommand extends IsolateCommand {
   final List<int> wordsInAyah;
   final bool isTajweed;
   final int startGlobalWord;
+  final int targetEpoch;
   final List<List<WordTajweedRule>>? wordRules;
   final List<int>? charRuleClasses;
   final List<List<String>>? wordForms;
@@ -38,6 +39,7 @@ class SetSurahReferenceCommand extends IsolateCommand {
     this.wordsInAyah = const [],
     this.isTajweed = false,
     this.startGlobalWord = 0,
+    this.targetEpoch = 0,
     this.wordRules,
     this.charRuleClasses,
     this.wordForms,
@@ -56,6 +58,7 @@ class SyncStreamCommand extends IsolateCommand {
   final List<double>? tokenDurations;
   final List<double>? tokenStarts;
   final List<double>? tokenEnds;
+  final double tailSilenceSeconds;
 
   const SyncStreamCommand({
     required this.asrText,
@@ -69,12 +72,14 @@ class SyncStreamCommand extends IsolateCommand {
     this.tokenDurations,
     this.tokenStarts,
     this.tokenEnds,
+    this.tailSilenceSeconds = 0.0,
   });
 }
 
 class JumpToWordCommand extends IsolateCommand {
   final int globalWordIndex;
-  const JumpToWordCommand({required this.globalWordIndex});
+  final int targetEpoch;
+  const JumpToWordCommand({required this.globalWordIndex, this.targetEpoch = 0});
 }
 
 class SetTajweedModeCommand extends IsolateCommand {
@@ -112,6 +117,7 @@ class WordMatchedEvent extends IsolateEvent {
   final List<ReciterError>? tajweedErrors;
   final double startTimestamp;
   final double endTimestamp;
+  final int targetEpoch;
 
   const WordMatchedEvent({
     required this.wordId,
@@ -125,6 +131,7 @@ class WordMatchedEvent extends IsolateEvent {
     this.tajweedErrors,
     this.startTimestamp = 0.0,
     this.endTimestamp = 0.0,
+    this.targetEpoch = 0,
   });
 
   bool get isRight =>
@@ -142,6 +149,7 @@ class AutoReanchorEvent extends IsolateEvent {
   final int wordInAyah;
   final int editDistance;
   final int probeOffset;
+  final int targetEpoch;
 
   const AutoReanchorEvent({
     required this.previousWordIndex,
@@ -151,6 +159,7 @@ class AutoReanchorEvent extends IsolateEvent {
     required this.wordInAyah,
     required this.editDistance,
     required this.probeOffset,
+    this.targetEpoch = 0,
   });
 
   int get packedWordKey => QuranCoordinate.packWordKey(surah, ayah, wordInAyah);
@@ -181,51 +190,12 @@ class IsolateErrorEvent extends IsolateEvent {
 }
 
 class PhonemeAlignmentIsolate {
-  late final AlignmentWorkerTransport _transport =
-      AlignmentWorkerTransport(onEvent: _routeEvent);
+  final AlignmentWorkerTransport _transport;
 
-  final StreamController<WordMatchedEvent> _wordStreamController =
-      StreamController<WordMatchedEvent>.broadcast();
-  final StreamController<AutoReanchorEvent> _autoReanchorStreamController =
-      StreamController<AutoReanchorEvent>.broadcast();
-  final StreamController<BufferTrimmedEvent> _bufferTrimmedStreamController =
-      StreamController<BufferTrimmedEvent>.broadcast();
-  final StreamController<QuranTarteelLog> _logStreamController =
-      StreamController<QuranTarteelLog>.broadcast();
-
-  Stream<WordMatchedEvent> get wordStream => _wordStreamController.stream;
-  Stream<AutoReanchorEvent> get autoReanchorStream =>
-      _autoReanchorStreamController.stream;
-  Stream<BufferTrimmedEvent> get bufferTrimmedStream =>
-      _bufferTrimmedStreamController.stream;
-  Stream<QuranTarteelLog> get logStream => _logStreamController.stream;
+  PhonemeAlignmentIsolate({required void Function(IsolateEvent) onEvent})
+      : _transport = AlignmentWorkerTransport(onEvent: onEvent);
 
   Future<void> start() => _transport.start();
-
-  void _routeEvent(IsolateEvent event) {
-    switch (event) {
-      case WordMatchedEvent():
-        if (!_wordStreamController.isClosed) {
-          _wordStreamController.add(event);
-        }
-      case AutoReanchorEvent():
-        if (!_autoReanchorStreamController.isClosed) {
-          _autoReanchorStreamController.add(event);
-        }
-      case BufferTrimmedEvent():
-        if (!_bufferTrimmedStreamController.isClosed) {
-          _bufferTrimmedStreamController.add(event);
-        }
-      case DebugLogEvent(:final entry):
-        if (!_logStreamController.isClosed) {
-          _logStreamController.add(entry);
-        }
-      case IsolateErrorEvent(:final error, :final stackTrace):
-        if (!_wordStreamController.isClosed) {
-          _wordStreamController.addError(error, stackTrace);
-        }
-    }
-  }
 
   void send(IsolateCommand command) => _transport.send(command);
 
@@ -235,6 +205,7 @@ class PhonemeAlignmentIsolate {
     bool isTajweed = false,
     int startGlobalWord = 0,
     int surahNumber = 0,
+    int targetEpoch = 0,
     List<int> ayahs = const [],
     List<int> wordsInAyah = const [],
     List<List<WordTajweedRule>>? wordRules,
@@ -250,6 +221,7 @@ class PhonemeAlignmentIsolate {
         wordsInAyah: wordsInAyah,
         isTajweed: isTajweed,
         startGlobalWord: startGlobalWord,
+        targetEpoch: targetEpoch,
         wordRules: wordRules,
         charRuleClasses: charRuleClasses,
         wordForms: wordForms,
@@ -257,8 +229,13 @@ class PhonemeAlignmentIsolate {
     );
   }
 
-  void jumpToWord(int globalWordIndex) {
-    send(JumpToWordCommand(globalWordIndex: globalWordIndex));
+  void jumpToWord(int globalWordIndex, {int targetEpoch = 0}) {
+    send(
+      JumpToWordCommand(
+        globalWordIndex: globalWordIndex,
+        targetEpoch: targetEpoch,
+      ),
+    );
   }
 
   void syncStream(
@@ -273,6 +250,7 @@ class PhonemeAlignmentIsolate {
     bool isFinal = false,
     int baseCharOffset = 0,
     int segmentId = 0,
+    double tailSilenceSeconds = 0.0,
   ]) {
     send(
       SyncStreamCommand(
@@ -287,6 +265,7 @@ class PhonemeAlignmentIsolate {
         tokenDurations: tokenDurations,
         tokenStarts: tokenStarts,
         tokenEnds: tokenEnds,
+        tailSilenceSeconds: tailSilenceSeconds,
       ),
     );
   }
@@ -303,11 +282,5 @@ class PhonemeAlignmentIsolate {
     send(UpdateTajweedConfigCommand(tajweed: tajweedConfig));
   }
 
-  void stop() {
-    _transport.stop();
-    _wordStreamController.close();
-    _autoReanchorStreamController.close();
-    _bufferTrimmedStreamController.close();
-    _logStreamController.close();
-  }
+  void stop() => _transport.stop();
 }

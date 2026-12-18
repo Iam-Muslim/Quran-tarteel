@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/scoring.dart';
-import 'package:quran_tarteel/src/dictation/word_matcher.dart';
 
 /// Builds a minimal valid `words_phonemes.json` payload with 1 surah, 2 ayahs:
 /// Ayah 1: word 0 = "بiس", word 1 = "مaa" (Madd Normal ruleId=1 on 'aa')
@@ -82,8 +81,8 @@ void main() {
     });
   });
 
-  group('QuranScorer alignment & Tajweed frontier shield', () {
-    test('commits words and evaluates Madd holding across frontier', () async {
+  group('QuranScorer immediate alignment & Tajweed grading', () {
+    test('commits words immediately at live frontier without waiting for next word', () async {
       final repo = QuranRepository.fromJsonString(_syntheticJson);
       final scorer = QuranScorer(
         repository: repo,
@@ -104,7 +103,7 @@ void main() {
       final events = <WordMatchedEvent>[];
       final sub = scorer.onWordEvaluated.listen(events.add);
 
-      // Feed word 0 ("بiس") + word 1 ("مaa") still held at frontier (not final yet)
+      // Feed word 0 ("بiس") + word 1 ("مaa") with isFinal: false and NO next word.
       scorer.feedTranscript(
         const TranscriptionResult(
           text: 'بiس مaa',
@@ -117,12 +116,14 @@ void main() {
       );
 
       await Future<void>.delayed(const Duration(milliseconds: 80));
-      // Word 0 commits immediately; word 1 ("مaa") is held by HeldFrontierShield!
-      expect(events.length, 1);
+      // Both word 0 and word 1 ("مaa") commit immediately without waiting for word 2!
+      expect(events.length, 2);
       expect(events[0].wordInAyah, 0);
       expect(events[0].verdict, WordEvaluationVerdict.correct);
+      expect(events[1].wordInAyah, 1);
+      expect(events[1].verdict, WordEvaluationVerdict.correct);
 
-      // Now next word onset arrives after holding Madd for 0.30s -> shield lifts!
+      // Next word arrives later and also commits cleanly.
       scorer.feedTranscript(
         const TranscriptionResult(
           text: 'بiس مaa لaهu',
@@ -140,11 +141,9 @@ void main() {
 
       await Future<void>.delayed(const Duration(milliseconds: 80));
       expect(events.length, 3);
-      expect(events[1].ayah, 1);
-      expect(events[1].wordInAyah, 1);
-      expect(events[1].verdict, WordEvaluationVerdict.correct);
       expect(events[2].ayah, 2);
       expect(events[2].wordInAyah, 0);
+      expect(events[2].verdict, WordEvaluationVerdict.correct);
 
       await sub.cancel();
       scorer.dispose();
@@ -299,56 +298,6 @@ void main() {
 
       await sub.cancel();
       scorer.dispose();
-    });
-
-    test('4-consonant word allows 1 low-conf slip while short word rejects it',
-        () {
-      final matcher = QuranDictationMatcher();
-      final cfg = TrackerConfig.easy();
-
-      // Terminal Madd omitted on 2-consonant word still matches (no maddQualityErrors veto).
-      final terminalMaddDrop = matcher.matchWord(
-        asrText: 'بaم',
-        asrTimestamps: const [0.1, 0.2, 0.3],
-        fullPhonemes: 'بaمaa',
-        refStart: 0,
-        refEnd: 'بaمaa'.length,
-        config: cfg,
-        isTajweed: true,
-      );
-      expect(terminalMaddDrop, isNotNull);
-
-      // 4-consonant word with 1 low-conf non-acoustic slip commits.
-      final fourConsMatch = matcher.matchWord(
-        asrText: 'لكiسaaبi',
-        asrTimestamps: List<double>.generate(8, (i) => 0.1 * (i + 1)),
-        fullPhonemes: 'لكiتaaبi',
-        refStart: 0,
-        refEnd: 'لكiتaaبi'.length,
-        config: cfg,
-        asrAcoustics: const [
-          TokenNeuralAcoustics(confScore: 0.9),
-          TokenNeuralAcoustics(confScore: 0.9),
-          TokenNeuralAcoustics(confScore: 0.9),
-          TokenNeuralAcoustics(confScore: 0.4), // low-conf slip
-          TokenNeuralAcoustics(confScore: 0.9),
-          TokenNeuralAcoustics(confScore: 0.9),
-          TokenNeuralAcoustics(confScore: 0.9),
-          TokenNeuralAcoustics(confScore: 0.9),
-        ],
-      );
-      expect(fourConsMatch, isNotNull);
-
-      // 3-consonant word with a consonant slip (no altProb) still rejects.
-      final threeConsReject = matcher.matchWord(
-        asrText: 'لaفu',
-        asrTimestamps: const [0.1, 0.2, 0.3, 0.4],
-        fullPhonemes: 'لaهu',
-        refStart: 0,
-        refEnd: 'لaهu'.length,
-        config: cfg,
-      );
-      expect(threeConsReject, isNull);
     });
   });
 }

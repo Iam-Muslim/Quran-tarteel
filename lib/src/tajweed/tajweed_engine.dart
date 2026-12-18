@@ -1,5 +1,5 @@
 // lib/src/tajweed/tajweed_engine.dart
-// Deterministic Tajweed grading, directional CTC blank attribution, and frontier holding shield.
+// Deterministic Tajweed grading and directional CTC blank attribution.
 
 import 'dart:math';
 
@@ -28,6 +28,7 @@ class SpanDurationCalculator {
     required List<double>? tokenEnds,
     required List<double> trackingTimestamps,
     RecitationSpeed speed = RecitationSpeed.normal,
+    double? nextTokenStart,
   }) {
     if (tokenDurations == null) return null;
     if (touchedTokens.isEmpty) return 0.0;
@@ -89,6 +90,7 @@ class SpanDurationCalculator {
         trackingTimestamps: trackingTimestamps,
         maxGap: maxGap,
         nullOnPause: isWordEnd,
+        nextTokenStart: isWordEnd ? nextTokenStart : null,
       );
       if (rawAfter == null) return null;
       return baseDuration +
@@ -112,6 +114,7 @@ class SpanDurationCalculator {
       trackingTimestamps: trackingTimestamps,
       maxGap: defaultMaxGapSeconds,
       nullOnPause: isWordEnd,
+      nextTokenStart: isWordEnd ? nextTokenStart : null,
     );
     if (rawAfter == null) return null;
 
@@ -193,6 +196,7 @@ class SpanDurationCalculator {
     required List<double> trackingTimestamps,
     double maxGap = defaultMaxGapSeconds,
     bool nullOnPause = false,
+    double? nextTokenStart,
   }) {
     if (lastT < 0 || tokenEnds == null || lastT >= tokenEnds.length) {
       return 0.0;
@@ -200,171 +204,23 @@ class SpanDurationCalculator {
     double gap = 0.0;
     if (tokenStarts != null && (lastT + 1) < tokenStarts.length) {
       gap = tokenStarts[lastT + 1] - tokenEnds[lastT];
-    } else if (trackingTimestamps.isNotEmpty) {
-      gap = trackingTimestamps.last - tokenEnds[lastT];
+    } else if (nextTokenStart != null) {
+      gap = nextTokenStart - tokenEnds[lastT];
+    } else {
+      if (trackingTimestamps.isNotEmpty) {
+        gap = trackingTimestamps.last - tokenEnds[lastT];
+      }
+      // At a live word-end frontier with no following token or post-token gap
+      // yet, the trailing blank hold cannot be measured reliably; skip duration
+      // grading rather than delaying commit until the next word arrives.
+      if (nullOnPause && gap < minBlankGapSeconds) {
+        return null;
+      }
     }
     if (gap >= maxGap && nullOnPause) {
       return null;
     }
     return (gap >= minBlankGapSeconds && gap < maxGap) ? gap : 0.0;
-  }
-}
-
-/// Streaming commit shield for held Tajweed sounds (Madd, Ghunnah, Shaddah),
-/// Qalqalah release windows, and deleted terminal vowels.
-class HeldFrontierShield {
-  static const double _qalqalahPostBurstSeconds = 0.360;
-  static const double _terminalVowelHoldSeconds = 0.300;
-
-  static ({double start, double end}) _tokenBoundsForPred({
-    required int globalPred,
-    required List<double> segmentTimestamps,
-    required List<int> segmentCharTokenIndices,
-    required List<double> segmentTokenStarts,
-    required List<double> segmentTokenEnds,
-  }) {
-    double startTs = -1.0;
-    double endTs = -1.0;
-    if (globalPred >= 0 && globalPred < segmentCharTokenIndices.length) {
-      final int tokIdx = segmentCharTokenIndices[globalPred];
-      if (tokIdx >= 0 && tokIdx < segmentTokenStarts.length) {
-        startTs = segmentTokenStarts[tokIdx];
-      }
-      if (tokIdx >= 0 && tokIdx < segmentTokenEnds.length) {
-        endTs = segmentTokenEnds[tokIdx];
-      }
-    }
-    if (globalPred >= 0 && globalPred < segmentTimestamps.length) {
-      if (startTs < 0.0) startTs = segmentTimestamps[globalPred];
-      if (endTs < 0.0) endTs = segmentTimestamps[globalPred];
-    }
-    return (start: startTs, end: endTs);
-  }
-
-  static bool shouldHold({
-    required List<PhonemeGroupAlignment> trace,
-    required String refPhonemes,
-    required int refEnd,
-    required List<int>? charRuleClasses,
-    required List<WordTajweedRule> wordRules,
-    required TajweedConfig tajweedConfig,
-    RecitationSpeed recitationSpeed = RecitationSpeed.normal,
-    required int asrCharAnchor,
-    required List<double> segmentTimestamps,
-    required List<int> segmentCharTokenIndices,
-    required List<double> segmentTokenStarts,
-    required List<double> segmentTokenEnds,
-    bool checkFrontier = true,
-  }) {
-    if (refPhonemes.isEmpty || trace.isEmpty) return false;
-
-    final double latestTs = segmentTimestamps.isNotEmpty
-        ? segmentTimestamps.last
-        : (segmentTokenEnds.isNotEmpty ? segmentTokenEnds.last : 0.0);
-    final int limit = min(refEnd, refPhonemes.length);
-
-    if (tajweedConfig.checkQalqalah && segmentTokenEnds.isNotEmpty) {
-      for (final a in trace) {
-        if (a.predIdx < 0 ||
-            a.opType == AlignmentOp.delete ||
-            a.opType == AlignmentOp.insert) {
-          continue;
-        }
-        final int r = a.refIdx;
-        if (r < 0 || r >= limit) continue;
-        final int cls = (charRuleClasses != null && r < charRuleClasses.length)
-            ? charRuleClasses[r]
-            : 0;
-        if (cls <= 0 || (cls - 1) >= wordRules.length) continue;
-        final rule = wordRules[cls - 1];
-        if (rule.ruleId != 8 && !rule.hasQalqalah) continue;
-
-        int spanEnd = r + 1;
-        while (spanEnd < limit &&
-            spanEnd < charRuleClasses!.length &&
-            charRuleClasses[spanEnd] == cls) {
-          spanEnd++;
-        }
-        if (spanEnd < limit &&
-            PhoneticSymbols.isVowelChar(refPhonemes.codeUnitAt(spanEnd))) {
-          continue;
-        }
-
-        final bounds = _tokenBoundsForPred(
-          globalPred: asrCharAnchor + a.predIdx,
-          segmentTimestamps: segmentTimestamps,
-          segmentCharTokenIndices: segmentCharTokenIndices,
-          segmentTokenStarts: segmentTokenStarts,
-          segmentTokenEnds: segmentTokenEnds,
-        );
-        if (bounds.end >= 0.0 &&
-            (latestTs - bounds.end) < _qalqalahPostBurstSeconds) {
-          return true;
-        }
-      }
-    }
-
-    if (!checkFrontier) return false;
-
-    int lastMatchedRef = -1;
-    int lastMatchedPred = -1;
-    for (int k = trace.length - 1; k >= 0; k--) {
-      final a = trace[k];
-      if (a.predIdx >= 0 && a.opType != AlignmentOp.delete) {
-        lastMatchedRef = a.refIdx;
-        lastMatchedPred = a.predIdx;
-        break;
-      }
-    }
-    if (lastMatchedRef < 0 || lastMatchedPred < 0) return false;
-
-    int ruleId = 0;
-    num goldenLen = 0;
-    if (charRuleClasses != null && lastMatchedRef < charRuleClasses.length) {
-      final int cls = charRuleClasses[lastMatchedRef];
-      if (cls > 0 && (cls - 1) < wordRules.length) {
-        ruleId = wordRules[cls - 1].ruleId;
-        goldenLen = wordRules[cls - 1].goldenLen;
-      }
-    }
-
-    final ruleType = TajweedRuleType.fromId(ruleId);
-    final bool isHeldRule =
-        (ruleType.isMadd && tajweedConfig.checkMadd) ||
-        (ruleType == TajweedRuleType.shaddah && tajweedConfig.checkShaddah) ||
-        (ruleType == TajweedRuleType.ghunnah && tajweedConfig.checkGhunnah);
-    final bool hasDeletedTerminalVowel =
-        !isHeldRule &&
-        tajweedConfig.checkTashkeel &&
-        trace.last.opType == AlignmentOp.delete &&
-        PhoneticSymbols.isTashkeelChar(refPhonemes, refEnd - 1);
-
-    if (!isHeldRule && !hasDeletedTerminalVowel) return false;
-
-    final bounds = _tokenBoundsForPred(
-      globalPred: asrCharAnchor + lastMatchedPred,
-      segmentTimestamps: segmentTimestamps,
-      segmentCharTokenIndices: segmentCharTokenIndices,
-      segmentTokenStarts: segmentTokenStarts,
-      segmentTokenEnds: segmentTokenEnds,
-    );
-    if (bounds.start < 0.0) return true;
-
-    final double holdWindow = hasDeletedTerminalVowel
-        ? _terminalVowelHoldSeconds
-        : min(
-            2.0,
-            max(
-              TajweedRuleFactory.instantiateFromId(
-                    ruleId,
-                    goldenLen,
-                    recitationSpeed,
-                  ).getRequiredDuration(recitationSpeed) +
-                  0.15,
-              0.45,
-            ),
-          );
-    return (latestTs - bounds.start) < holdWindow;
   }
 }
 
@@ -479,6 +335,7 @@ class TajweedEngine {
     required int nextWordId,
     List<WordTajweedRule> expectedWordRules = const [],
     List<int>? charRuleClasses,
+    double? nextTokenStart,
   }) {
     if (!config.isAnyCheckEnabled) return const {};
     final Map<int, List<ReciterError>> errorsByWord = {};
@@ -529,6 +386,7 @@ class TajweedEngine {
           tokenEnds: tokenEnds,
           trackingTimestamps: trackingTimestamps,
           speed: recitationSpeed,
+          nextTokenStart: w + 1 == nextWordId ? nextTokenStart : null,
         );
 
         wordErrors.addAll(

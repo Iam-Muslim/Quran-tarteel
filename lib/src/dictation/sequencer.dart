@@ -39,6 +39,7 @@ class DictationSequencer {
   int asrCharAnchor = 0;
   int _trimmedOffset = 0;
   int _activeSegmentId = 0;
+  int _targetEpoch = 0;
   int _lastReanchorAttemptOffset = -1;
   int _lastReanchorAttemptLen = -1;
 
@@ -46,6 +47,7 @@ class DictationSequencer {
   final Set<int> committedGreenWords = {};
   final Set<int> committedRedWords = {};
   bool _isFinal = false;
+  double _tailSilenceSeconds = 0.0;
 
   final QuranDictationMatcher _matcher = QuranDictationMatcher();
   TrackerConfig config = const TrackerConfig();
@@ -120,6 +122,7 @@ class DictationSequencer {
     _trimmedOffset = 0;
     _lastReanchorAttemptOffset = -1;
     _lastReanchorAttemptLen = -1;
+    _tailSilenceSeconds = 0.0;
   }
 
   void setSurahReference(SetSurahReferenceCommand cmd) {
@@ -146,6 +149,7 @@ class DictationSequencer {
     committedGreenWords.clear();
     committedRedWords.clear();
     _clearSegmentStream();
+    _targetEpoch = cmd.targetEpoch;
 
     targetWordCursor = cmd.startGlobalWord.clamp(0, _wordCount);
     _log(
@@ -157,6 +161,7 @@ class DictationSequencer {
   }
 
   void jumpToWord(JumpToWordCommand cmd) {
+    _targetEpoch = cmd.targetEpoch;
     targetWordCursor = cmd.globalWordIndex.clamp(0, _wordCount);
     _clearSegmentStream();
     committedGreenWords.removeWhere((w) => w >= targetWordCursor);
@@ -175,11 +180,12 @@ class DictationSequencer {
 
   void syncStream(SyncStreamCommand cmd) {
     final Stopwatch? sw = config.enableDebugLogs ? (Stopwatch()..start()) : null;
-    _isFinal = cmd.isFinal;
     if (cmd.isNewSegment || cmd.segmentId != _activeSegmentId) {
       _clearSegmentStream();
       _activeSegmentId = cmd.segmentId;
     }
+    _isFinal = cmd.isFinal;
+    _tailSilenceSeconds = cmd.tailSilenceSeconds;
 
     final int incomingEnd = cmd.baseCharOffset + cmd.asrText.length;
     if (cmd.baseCharOffset == 0 && incomingEnd <= _trimmedOffset) {
@@ -252,26 +258,109 @@ class DictationSequencer {
       asrOffset: asrOffset,
       strictSkip: strictSkip,
       isFinal: _isFinal,
+      tailSilenceSeconds: _tailSilenceSeconds,
     );
   }
 
-  bool _confirmNextWordContiguous(int w, int nextAsrOffset) {
+  void _commitGreenAtAnchor(
+    int w,
+    int anchorOffset,
+    VariantMatchResult matchInfo,
+    String skippedLeadingAsr,
+  ) {
+    final result = matchInfo.result;
+    final bool needTajweedSlice =
+        isTajweed &&
+        config.tajweed.isAnyCheckEnabled &&
+        result.trace.isNotEmpty;
+    _commitGreen(
+      w,
+      result,
+      needTajweedSlice ? currentSegmentAsrText.substring(anchorOffset) : '',
+      needTajweedSlice
+          ? currentSegmentTimestamps.sublist(
+              min(anchorOffset, currentSegmentTimestamps.length),
+            )
+          : const [],
+      needTajweedSlice
+          ? currentSegmentNeuralAcoustics.sublist(
+              min(anchorOffset, currentSegmentNeuralAcoustics.length),
+            )
+          : const [],
+      needTajweedSlice
+          ? currentSegmentCharTokenIndices.sublist(
+              min(anchorOffset, currentSegmentCharTokenIndices.length),
+            )
+          : const [],
+      matchInfo.variantForm,
+      matchInfo.variantClasses,
+      skippedLeadingAsr,
+    );
+  }
+
+  void _commitSkippedAndAnchor({
+    required int startWord,
+    required int anchorWord,
+    required int gapStart,
+    required int gapEnd,
+    required VariantMatchResult anchorMatch,
+    required String? skip0RejectReason,
+  }) {
+    final String skippedSlice = gapEnd > gapStart
+        ? currentSegmentAsrText.substring(gapStart, gapEnd)
+        : '';
+    for (int w = startWord; w < anchorWord; w++) {
+      _commitSkipped(
+        w,
+        matchedWordIndex: anchorWord,
+        matchedAsr: anchorMatch.result.cleanAsr,
+        asrSkipped: w == startWord ? skippedSlice : '',
+        rejectReason: w == startWord ? skip0RejectReason : null,
+      );
+    }
+    _commitGreenAtAnchor(anchorWord, gapStart, anchorMatch, '');
+    asrCharAnchor = gapStart + anchorMatch.result.tokensConsumed;
+    targetWordCursor = anchorWord + 1;
+  }
+
+  bool _confirmChainAfter(int w, int nextAsrOffset) {
     if (nextAsrOffset >= currentSegmentAsrText.length) return false;
     final nextRes = _matchWordSlice(
       w + 1,
       nextAsrOffset,
       strictSkip: true,
     )?.result;
-    if (nextRes == null || nextRes.tokensConsumed <= 0 || nextRes.matchStart > 2) {
-      if (config.enableDebugLogs) {
-        _log(
-          () => 'Skip candidate w=$w rejected lookahead on w=${w + 1} '
-              '(${nextRes == null ? _matcher.lastRejectReason : "gap=${nextRes.matchStart}"})',
-        );
-      }
-      return false;
+    if (nextRes != null && nextRes.tokensConsumed > 0 && nextRes.matchStart <= 2) {
+      return true;
     }
-    return true;
+
+    if (config.enableDebugLogs) {
+      _log(
+        () => 'Skip candidate w=$w rejected lookahead on w=${w + 1} '
+            '(${nextRes == null ? _matcher.lastRejectReason : "gap=${nextRes.matchStart}"})',
+      );
+    }
+    return false;
+  }
+
+  static bool _canBypassFrontier(WordMatchResult m) =>
+      m.skippedCons == 0 && m.consEdits == 0;
+
+  static bool _anchorBeatsFrontier(WordMatchResult anchor, WordMatchResult m0) {
+    final bool vulnerable =
+        m0.skippedCons >= 2 ||
+        (m0.skippedCons >= 1 && m0.pathCost > 0.0) ||
+        (m0.matchStart == 0 && m0.consEdits > 0);
+    if (!vulnerable) return false;
+    final bool cleanerAtSameOffset =
+        anchor.matchStart <= m0.matchStart &&
+        anchor.pathCost <= 1e-6 &&
+        anchor.pathCost + 1e-6 < m0.pathCost;
+    final bool strictlyEarlier =
+        anchor.matchStart + 2 <= m0.matchStart ||
+        (anchor.matchStart < m0.matchStart &&
+            anchor.pathCost + 1e-6 < m0.pathCost);
+    return cleanerAtSameOffset || strictlyEarlier;
   }
 
   void _processSequence() {
@@ -279,162 +368,112 @@ class DictationSequencer {
 
     while (asrCharAnchor < currentSegmentAsrText.length &&
         targetWordCursor < wordCount) {
-      final int remainingLen = currentSegmentAsrText.length - asrCharAnchor;
-      bool matched = false;
-      String? skip0RejectReason;
+      final int cursor = targetWordCursor;
+      final VariantMatchResult? m0Info = _matchWordSlice(
+        cursor,
+        asrCharAnchor,
+        strictSkip: false,
+      );
+      final String? skip0RejectReason =
+          m0Info == null ? _matcher.lastRejectReason : null;
+      if (m0Info == null && config.enableDebugLogs) {
+        _log(() => 'skip=0 w=$cursor rejected: $skip0RejectReason');
+      }
 
+      if (m0Info != null && _canBypassFrontier(m0Info.result)) {
+        _commitGreenAtAnchor(cursor, asrCharAnchor, m0Info, '');
+        asrCharAnchor += m0Info.result.tokensConsumed;
+        targetWordCursor = cursor + 1;
+        _lastReanchorAttemptOffset = -1;
+        _lastReanchorAttemptLen = -1;
+        continue;
+      }
+
+      bool committed = false;
+      bool heldForLookahead = false;
       for (
-        int skip = 0;
-        skip <= config.policy.maxSkipWords && targetWordCursor + skip < wordCount;
+        int skip = 1;
+        skip <= config.policy.maxSkipWords && cursor + skip < wordCount;
         skip++
       ) {
-        final int w = targetWordCursor + skip;
-        final int refEnd = (w + 1 < wordBoundaries.length)
-            ? wordBoundaries[w + 1]
-            : fullPhonemes.length;
+        final int w = cursor + skip;
+        final anchorInfo = _matchWordSlice(w, asrCharAnchor, strictSkip: true);
+        final anchorRes = anchorInfo?.result;
+        if (anchorRes == null || anchorRes.tokensConsumed <= 0) continue;
 
-        final matchInfo = _matchWordSlice(
-          w,
-          asrCharAnchor,
-          strictSkip: skip > 0,
-        );
+        final bool beatsM0 =
+            m0Info != null && _anchorBeatsFrontier(anchorRes, m0Info.result);
+        if (m0Info != null && !beatsM0) continue;
 
-        if (matchInfo == null) {
-          if (skip == 0 && config.enableDebugLogs) {
-            skip0RejectReason = _matcher.lastRejectReason;
-          }
-          continue;
-        }
-        final result = matchInfo.result;
-        if (result.tokensConsumed <= 0) continue;
-
-        // If skip == 0 jumped over >= 2 consonants to match a downstream repeat
-        // (e.g. repeated words within an ayah), verify that w + 1 doesn't cleanly
-        // own the skipped prefix before stealing downstream speech.
-        if (skip == 0 && result.matchStart > 0 && w + 1 < wordCount) {
-          int skippedCons = 0;
-          for (int i = 0; i < result.matchStart; i++) {
-            if (!PhoneticSymbols.isVowelChar(
-              currentSegmentAsrText.codeUnitAt(asrCharAnchor + i),
-            )) {
-              skippedCons++;
-            }
-          }
-          if (skippedCons >= 2 && config.policy.maxSkipWords >= 1) {
-            final skip1 = _matchWordSlice(
-              w + 1,
-              asrCharAnchor,
-              strictSkip: true,
-            )?.result;
-            if (skip1 != null &&
-                skip1.tokensConsumed > 0 &&
-                skip1.matchStart + 2 <= result.matchStart &&
-                (w + 2 >= wordCount ||
-                    _confirmNextWordContiguous(
-                      w + 1,
-                      asrCharAnchor + skip1.tokensConsumed,
-                    ))) {
-              skip0RejectReason = 'prefixOwnedByNextWord';
-              continue;
-            }
-          }
-        }
-
-        if (isTajweed &&
-            skip == 0 &&
-            !_isFinal &&
-            HeldFrontierShield.shouldHold(
-              trace: result.trace,
-              refPhonemes: matchInfo.variantForm ?? fullPhonemes,
-              refEnd: matchInfo.variantForm?.length ?? refEnd,
-              charRuleClasses: matchInfo.variantClasses ?? surahCharRuleClasses,
-              wordRules: (surahWordRules != null && w < surahWordRules!.length)
-                  ? surahWordRules![w]
-                  : const [],
-              tajweedConfig: config.tajweed,
-              recitationSpeed: config.recitationSpeed,
-              asrCharAnchor: asrCharAnchor,
-              segmentTimestamps: currentSegmentTimestamps,
-              segmentCharTokenIndices: currentSegmentCharTokenIndices,
-              segmentTokenStarts: currentSegmentTokenStarts,
-              segmentTokenEnds: currentSegmentTokenEnds,
-              checkFrontier:
-                  result.tokensConsumed >= remainingLen &&
-                  !matchInfo.frontierIsNonCanonicalVariant,
-            )) {
-          break;
-        }
-
+        final int afterK = asrCharAnchor + anchorRes.tokensConsumed;
         final bool isLastInSurah = w + 1 >= wordCount;
-        if (skip > 0 &&
-            !isLastInSurah &&
-            !_confirmNextWordContiguous(w, asrCharAnchor + result.tokensConsumed)) {
+        if (isLastInSurah) {
+          if (!_isFinal &&
+              _tailSilenceSeconds <
+                  QuranDictationMatcher.trailingPhonemeWaitSeconds &&
+              _isAsrVowelAlignedPrefixOfWord(cursor, asrCharAnchor)) {
+            heldForLookahead = true;
+            break;
+          }
+        } else if (!_confirmChainAfter(w, afterK)) {
+          if (beatsM0 &&
+              !_isFinal &&
+              PhoneticSymbols.countConsonants(
+                    currentSegmentAsrText,
+                    afterK,
+                    currentSegmentAsrText.length,
+                  ) <
+                  PhoneticSymbols.countConsonants(_getWordReference(w + 1))) {
+            heldForLookahead = true;
+            break;
+          }
           continue;
         }
 
-        final String skippedAsr = (result.matchStart > 0 &&
-                (skip > 0 || config.enableDebugLogs))
-            ? currentSegmentAsrText.substring(
-                asrCharAnchor,
-                min(asrCharAnchor + result.matchStart, currentSegmentAsrText.length),
-              )
-            : '';
-        for (int s = 0; s < skip; s++) {
-          _commitSkipped(
-            targetWordCursor + s,
-            matchedWordIndex: w,
-            matchedAsr: result.cleanAsr,
-            asrSkipped: skippedAsr,
-            rejectReason: s == 0 ? skip0RejectReason : null,
-          );
-        }
-
-        final bool needTajweedSlice =
-            isTajweed &&
-            config.tajweed.isAnyCheckEnabled &&
-            result.trace.isNotEmpty;
-        _commitGreen(
-          w,
-          result,
-          needTajweedSlice ? currentSegmentAsrText.substring(asrCharAnchor) : '',
-          needTajweedSlice
-              ? currentSegmentTimestamps.sublist(
-                  min(asrCharAnchor, currentSegmentTimestamps.length),
-                )
-              : const [],
-          needTajweedSlice
-              ? currentSegmentNeuralAcoustics.sublist(
-                  min(asrCharAnchor, currentSegmentNeuralAcoustics.length),
-                )
-              : const [],
-          needTajweedSlice
-              ? currentSegmentCharTokenIndices.sublist(
-                  min(asrCharAnchor, currentSegmentCharTokenIndices.length),
-                )
-              : const [],
-          matchInfo.variantForm,
-          matchInfo.variantClasses,
-          skip == 0 ? skippedAsr : '',
+        _commitSkippedAndAnchor(
+          startWord: cursor,
+          anchorWord: w,
+          gapStart: asrCharAnchor,
+          gapEnd: asrCharAnchor + anchorRes.matchStart,
+          anchorMatch: anchorInfo!,
+          skip0RejectReason: beatsM0 ? 'prefixOwnedByNextWord' : skip0RejectReason,
         );
-
-        asrCharAnchor += result.tokensConsumed;
-        targetWordCursor = w + 1;
-        matched = true;
+        committed = true;
         _lastReanchorAttemptOffset = -1;
         _lastReanchorAttemptLen = -1;
         break;
       }
 
-      if (!matched) {
-        if (config.enableAutoReanchor) {
-          final int oldCursor = targetWordCursor;
-          _attemptAutoReanchor();
-          if (targetWordCursor != oldCursor) {
-            continue;
-          }
-        }
-        break;
+      if (heldForLookahead) return;
+      if (committed) continue;
+
+      if (m0Info != null) {
+        final String skippedAsr =
+            (m0Info.result.matchStart > 0 && config.enableDebugLogs)
+                ? currentSegmentAsrText.substring(
+                    asrCharAnchor,
+                    min(
+                      asrCharAnchor + m0Info.result.matchStart,
+                      currentSegmentAsrText.length,
+                    ),
+                  )
+                : '';
+        _commitGreenAtAnchor(cursor, asrCharAnchor, m0Info, skippedAsr);
+        asrCharAnchor += m0Info.result.tokensConsumed;
+        targetWordCursor = cursor + 1;
+        _lastReanchorAttemptOffset = -1;
+        _lastReanchorAttemptLen = -1;
+        continue;
       }
+
+      if (config.enableAutoReanchor) {
+        final int oldCursor = targetWordCursor;
+        _attemptAutoReanchor();
+        if (targetWordCursor != oldCursor) {
+          continue;
+        }
+      }
+      break;
     }
 
     if (asrCharAnchor > _slidingWindowCushion + _slidingWindowTrimBatch) {
@@ -519,6 +558,7 @@ class DictationSequencer {
         wordInAyah: wInAyah,
         editDistance: result.dist,
         probeOffset: result.probeOffset,
+        targetEpoch: _targetEpoch,
       ),
     );
   }
@@ -551,6 +591,15 @@ class DictationSequencer {
           ? variantClasses
           : surahCharRuleClasses;
 
+      double? nextTokenStart;
+      if (slicedTokenIndices != null &&
+          result.tokensConsumed < slicedTokenIndices.length) {
+        final int nextTokIdx = slicedTokenIndices[result.tokensConsumed];
+        if (nextTokIdx >= 0 && nextTokIdx < currentSegmentTokenStarts.length) {
+          nextTokenStart = currentSegmentTokenStarts[nextTokIdx];
+        }
+      }
+
       final errors = _tajweedEngine.evaluateWordAlignments(
         alignments: result.trace,
         fullPhonemes: variantForm ?? fullPhonemes,
@@ -568,6 +617,7 @@ class DictationSequencer {
         nextWordId: variantForm != null ? 1 : w + 1,
         expectedWordRules: expectedWordRules,
         charRuleClasses: wordCharClasses,
+        nextTokenStart: nextTokenStart,
       );
       final int errorWordKey = variantForm != null ? 0 : w;
       if (errors.containsKey(errorWordKey)) {
@@ -627,6 +677,7 @@ class DictationSequencer {
         tajweedErrors: tajweedErrors,
         startTimestamp: startTs,
         endTimestamp: endTs,
+        targetEpoch: _targetEpoch,
       ),
     );
   }
@@ -684,8 +735,56 @@ class DictationSequencer {
             predictedPh: '',
           ),
         ],
+        targetEpoch: _targetEpoch,
       ),
     );
+  }
+
+  bool _isAsrVowelAlignedPrefixOfWord(int w, int asrOffset) {
+    final int end = currentSegmentAsrText.length;
+    int start = asrOffset;
+    while (start < end &&
+        PhoneticSymbols.isVowelChar(currentSegmentAsrText.codeUnitAt(start))) {
+      start++;
+    }
+    if (start >= end) return false;
+    if (_isVowelSubseqPrefix(
+      currentSegmentAsrText,
+      start,
+      end,
+      _getWordReference(w),
+    )) {
+      return true;
+    }
+    final forms = surahWordForms;
+    if (forms != null && w < forms.length) {
+      for (final alt in forms[w]) {
+        if (_isVowelSubseqPrefix(currentSegmentAsrText, start, end, alt)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _isVowelSubseqPrefix(
+    String text,
+    int start,
+    int end,
+    String ref,
+  ) {
+    int j = 0;
+    for (int i = start; i < end; i++) {
+      final int ch = text.codeUnitAt(i);
+      while (j < ref.length &&
+          ref.codeUnitAt(j) != ch &&
+          PhoneticSymbols.isVowelChar(ref.codeUnitAt(j))) {
+        j++;
+      }
+      if (j >= ref.length || ref.codeUnitAt(j) != ch) return false;
+      j++;
+    }
+    return true;
   }
 
   String _getWordReference(int w) {

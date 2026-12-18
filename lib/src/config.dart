@@ -138,74 +138,47 @@ enum MatchingStrictness {
 }
 
 class MatchingPolicy {
-  final double minAcousticProb;
-  final double skipMinAcousticProb;
-  final double lowConfThreshold;
   final int maxConsonantEdits;
   final int maxVowelEdits;
-  final int maxRepeatedConsonants;
   final int maxSkipWords;
   final double vowelEditCost;
   final double standardInsertionCost;
   final double standardDeletionCost;
-  final double maxTokenDurationAllowed;
-  final bool allowEdgeConsonantDeletion;
-  final bool allowInsertedConsonant;
-  final bool allowShortVowelSub;
+  final double standardSubstitutionCost;
 
   const MatchingPolicy({
-    this.minAcousticProb = 0.025,
-    this.skipMinAcousticProb = 0.06,
-    this.lowConfThreshold = 0.40,
     this.maxConsonantEdits = 1,
-    this.maxVowelEdits = 3,
-    this.maxRepeatedConsonants = 2,
-    this.maxSkipWords = 2,
+    this.maxVowelEdits = 4,
+    this.maxSkipWords = 3,
     this.vowelEditCost = 0.25,
     this.standardInsertionCost = 0.95,
-    this.standardDeletionCost = 1.15,
-    this.maxTokenDurationAllowed = 2.5,
-    this.allowEdgeConsonantDeletion = true,
-    this.allowInsertedConsonant = true,
-    this.allowShortVowelSub = true,
+    this.standardDeletionCost = 0.95,
+    this.standardSubstitutionCost = 1.10,
   });
 
   bool get isExactMatch => maxConsonantEdits == 0 && maxVowelEdits == 0;
+  bool get isConsonantExact => maxConsonantEdits == 0;
 
   factory MatchingPolicy.fromStrictness(MatchingStrictness strictness) =>
       switch (strictness) {
         MatchingStrictness.easy => const MatchingPolicy(
-            minAcousticProb: 0.005,
-            skipMinAcousticProb: 0.02,
-            lowConfThreshold: 0.55,
             maxConsonantEdits: 2,
-            maxVowelEdits: 5,
-            maxRepeatedConsonants: 3,
+            maxVowelEdits: 6,
             maxSkipWords: 3,
             vowelEditCost: 0.20,
-            standardInsertionCost: 1.05,
-            standardDeletionCost: 1.20,
-            maxTokenDurationAllowed: 3.0,
-            allowEdgeConsonantDeletion: true,
-            allowInsertedConsonant: true,
-            allowShortVowelSub: true,
+            standardInsertionCost: 0.85,
+            standardDeletionCost: 0.90,
+            standardSubstitutionCost: 1.00,
           ),
         MatchingStrictness.normal => const MatchingPolicy(),
         MatchingStrictness.hard => const MatchingPolicy(
-            minAcousticProb: 1.00,
-            skipMinAcousticProb: 1.00,
-            lowConfThreshold: 0.0,
             maxConsonantEdits: 0,
-            maxVowelEdits: 0,
-            maxRepeatedConsonants: 0,
-            maxSkipWords: 1,
+            maxVowelEdits: 2,
+            maxSkipWords: 3,
             vowelEditCost: 0.30,
-            standardInsertionCost: 1.00,
-            standardDeletionCost: 1.00,
-            maxTokenDurationAllowed: 2.0,
-            allowEdgeConsonantDeletion: false,
-            allowInsertedConsonant: false,
-            allowShortVowelSub: false,
+            standardInsertionCost: 1.05,
+            standardDeletionCost: 1.15,
+            standardSubstitutionCost: 1.25,
           ),
       };
 
@@ -214,37 +187,23 @@ class MatchingPolicy {
       identical(this, other) ||
       other is MatchingPolicy &&
           runtimeType == other.runtimeType &&
-          minAcousticProb == other.minAcousticProb &&
-          skipMinAcousticProb == other.skipMinAcousticProb &&
-          lowConfThreshold == other.lowConfThreshold &&
           maxConsonantEdits == other.maxConsonantEdits &&
           maxVowelEdits == other.maxVowelEdits &&
-          maxRepeatedConsonants == other.maxRepeatedConsonants &&
           maxSkipWords == other.maxSkipWords &&
           vowelEditCost == other.vowelEditCost &&
           standardInsertionCost == other.standardInsertionCost &&
           standardDeletionCost == other.standardDeletionCost &&
-          maxTokenDurationAllowed == other.maxTokenDurationAllowed &&
-          allowEdgeConsonantDeletion == other.allowEdgeConsonantDeletion &&
-          allowInsertedConsonant == other.allowInsertedConsonant &&
-          allowShortVowelSub == other.allowShortVowelSub;
+          standardSubstitutionCost == other.standardSubstitutionCost;
 
   @override
   int get hashCode => Object.hash(
-        minAcousticProb,
-        skipMinAcousticProb,
-        lowConfThreshold,
         maxConsonantEdits,
         maxVowelEdits,
-        maxRepeatedConsonants,
         maxSkipWords,
         vowelEditCost,
         standardInsertionCost,
         standardDeletionCost,
-        maxTokenDurationAllowed,
-        allowEdgeConsonantDeletion,
-        allowInsertedConsonant,
-        allowShortVowelSub,
+        standardSubstitutionCost,
       );
 }
 

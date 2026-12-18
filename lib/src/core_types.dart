@@ -146,6 +146,25 @@ abstract final class PhoneticSymbols {
     if (idx < 0 || idx >= text.length) return false;
     return isVowelChar(text.codeUnitAt(idx)) && !isMaddLongVowel(text, idx);
   }
+
+  /// Counts non-vowel consonant symbols in `text[start..end)`.
+  static int countConsonants(String text, [int start = 0, int? end]) {
+    final int limit = end == null || end > text.length ? text.length : end;
+    int count = 0;
+    for (int i = start < 0 ? 0 : start; i < limit; i++) {
+      if (!isVowelChar(text.codeUnitAt(i))) count++;
+    }
+    return count;
+  }
+
+  /// Whether `text[start..end)` contains at least one consonant symbol.
+  static bool hasConsonant(String text, [int start = 0, int? end]) {
+    final int limit = end == null || end > text.length ? text.length : end;
+    for (int i = start < 0 ? 0 : start; i < limit; i++) {
+      if (!isVowelChar(text.codeUnitAt(i))) return true;
+    }
+    return false;
+  }
 }
 
 /// Frame-averaged neural metrics for one recognized token from TajweedFormer V4
