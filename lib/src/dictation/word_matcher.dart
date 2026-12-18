@@ -583,11 +583,13 @@ class QuranDictationMatcher {
 
 class VariantMatchResult {
   final WordMatchResult result;
+  final bool frontierIsNonCanonicalVariant;
   final String? variantForm;
   final List<int>? variantClasses;
 
   const VariantMatchResult({
     required this.result,
+    required this.frontierIsNonCanonicalVariant,
     required this.variantForm,
     required this.variantClasses,
   });
@@ -654,6 +656,7 @@ class VariantWordMatcher {
       if (primary == null) return null;
       return VariantMatchResult(
         result: primary,
+        frontierIsNonCanonicalVariant: false,
         variantForm: null,
         variantClasses: null,
       );
@@ -666,6 +669,7 @@ class VariantWordMatcher {
     if (canonicalPerfect && primary.tokensConsumed >= remainingLen) {
       return VariantMatchResult(
         result: primary,
+        frontierIsNonCanonicalVariant: false,
         variantForm: null,
         variantClasses: null,
       );
@@ -741,23 +745,39 @@ class VariantWordMatcher {
       return null;
     }
 
-    final List<int>? variantClasses = (!bestIsCanonical && isTajweed)
-        ? mapVariantRuleClasses(
-            variant: bestForm,
-            canonical: canonical,
-            canonicalRefStart: refStart,
-            surahCharRuleClasses: surahCharRuleClasses,
-          )
-        : null;
+    bool frontierIsVariant = false;
+    List<int>? variantClasses;
+    if (!bestIsCanonical && isTajweed) {
+      final mapped = mapVariantRuleClasses(
+        variant: bestForm,
+        canonical: canonical,
+        canonicalRefStart: refStart,
+        surahCharRuleClasses: surahCharRuleClasses,
+      );
+      variantClasses = mapped.classes;
+      if (bestRes.trace.isNotEmpty) {
+        for (int k = bestRes.trace.length - 1; k >= 0; k--) {
+          final a = bestRes.trace[k];
+          if (a.opType == AlignmentOp.match ||
+              a.opType == AlignmentOp.replace) {
+            frontierIsVariant = a.refIdx >= 0 &&
+                a.refIdx < bestForm.length &&
+                mapped.isVariantOnly[a.refIdx];
+            break;
+          }
+        }
+      }
+    }
 
     return VariantMatchResult(
       result: bestRes,
+      frontierIsNonCanonicalVariant: frontierIsVariant,
       variantForm: bestIsCanonical ? null : bestForm,
       variantClasses: bestIsCanonical ? null : variantClasses,
     );
   }
 
-  static List<int> mapVariantRuleClasses({
+  static ({List<int> classes, List<bool> isVariantOnly}) mapVariantRuleClasses({
     required String variant,
     required String canonical,
     required int canonicalRefStart,
@@ -766,16 +786,22 @@ class VariantWordMatcher {
     final int m = variant.length;
     final int n = canonical.length;
     final classes = List<int>.filled(m, 0);
-    if (m == 0 || n == 0) return classes;
+    final isVariantOnly = List<bool>.filled(m, false);
+    if (m == 0 || n == 0) {
+      return (classes: classes, isVariantOnly: isVariantOnly);
+    }
 
     final int stride = n + 1;
     final lcs = List<int>.filled((m + 1) * stride, 0);
     for (int i = m - 1; i >= 0; i--) {
       for (int j = n - 1; j >= 0; j--) {
-        lcs[i * stride + j] =
-            (variant.codeUnitAt(i) == canonical.codeUnitAt(j))
-                ? 1 + lcs[(i + 1) * stride + j + 1]
-                : max(lcs[(i + 1) * stride + j], lcs[i * stride + j + 1]);
+        if (variant.codeUnitAt(i) == canonical.codeUnitAt(j)) {
+          lcs[i * stride + j] = 1 + lcs[(i + 1) * stride + j + 1];
+        } else {
+          final int d = lcs[(i + 1) * stride + j];
+          final int r = lcs[i * stride + j + 1];
+          lcs[i * stride + j] = d >= r ? d : r;
+        }
       }
     }
 
@@ -791,9 +817,10 @@ class VariantWordMatcher {
       } else if (j < n && lcs[(i + 1) * stride + j] < lcs[i * stride + j + 1]) {
         j++;
       } else {
+        isVariantOnly[i] = true;
         i++;
       }
     }
-    return classes;
+    return (classes: classes, isVariantOnly: isVariantOnly);
   }
 }

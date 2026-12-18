@@ -295,56 +295,63 @@ class DictationSequencer {
     final CalibrationProfile? cal = config.calibration;
     final AcousticHeadWindow? heads = _headWindow;
     final res = candidate.result;
-    if (cal != null &&
-        heads != null &&
-        cal.wordValidated &&
-        config.matchingStrictness != MatchingStrictness.beginner &&
-        (res.consEdits > 0 || res.vowelEdits > 0)) {
-      final int firstChar = asrOffset + res.matchStart;
-      final int lastChar = asrOffset + res.tokensConsumed - 1;
-      if (firstChar >= 0 &&
-          lastChar >= firstChar &&
-          lastChar < currentSegmentCharTokenIndices.length) {
-        final int firstTok = currentSegmentCharTokenIndices[firstChar];
-        final int lastTok = currentSegmentCharTokenIndices[lastChar];
-        if (firstTok >= 0 &&
-            lastTok >= firstTok &&
-            lastTok < currentSegmentTokenEnds.length &&
-            firstTok < currentSegmentTokenStarts.length) {
-          final String refWord = candidate.variantForm ?? _getWordReference(wordIndex);
-          final String cacheKey =
-              '$wordIndex:$firstTok:$lastTok:$refWord:${res.cleanAsr}';
-          final CtcWordDecision? decision;
-          if (_ctcCache.containsKey(cacheKey)) {
-            decision = _ctcCache[cacheKey];
-          } else {
-            final Stopwatch? ctcSw =
-                config.enableDebugLogs ? (Stopwatch()..start()) : null;
-            decision = _ctcScorer.evaluateWordDecision(
-              heads: heads,
-              calibration: cal,
-              strictness: config.matchingStrictness,
-              startSec: currentSegmentTokenStarts[firstTok],
-              endSec: currentSegmentTokenEnds[lastTok],
-              refWord: refWord,
-              altWord: res.cleanAsr,
-            );
-            if (ctcSw != null) {
-              ctcSw.stop();
-              _syncCtcUs += ctcSw.elapsedMicroseconds;
-              _syncCtcCalls++;
-              if (decision != null && decision.frames > _syncMaxCtcFrames) {
-                _syncMaxCtcFrames = decision.frames;
+    final bool isStrict = config.matchingStrictness == MatchingStrictness.strict;
+    final bool hasEdits = res.consEdits > 0 || res.vowelEdits > 0;
+    if (hasEdits && config.matchingStrictness != MatchingStrictness.beginner) {
+      CtcWordDecision? decision;
+      bool verified = false;
+      if (cal != null && heads != null && cal.wordValidated) {
+        final int firstChar = asrOffset + res.matchStart;
+        final int lastChar = asrOffset + res.tokensConsumed - 1;
+        if (firstChar >= 0 &&
+            lastChar >= firstChar &&
+            lastChar < currentSegmentCharTokenIndices.length) {
+          final int firstTok = currentSegmentCharTokenIndices[firstChar];
+          final int lastTok = currentSegmentCharTokenIndices[lastChar];
+          if (firstTok >= 0 &&
+              lastTok >= firstTok &&
+              lastTok < currentSegmentTokenEnds.length &&
+              firstTok < currentSegmentTokenStarts.length) {
+            final String refWord =
+                candidate.variantForm ?? _getWordReference(wordIndex);
+            final String cacheKey =
+                '$wordIndex:$firstTok:$lastTok:$refWord:${res.cleanAsr}';
+            if (_ctcCache.containsKey(cacheKey)) {
+              decision = _ctcCache[cacheKey];
+            } else {
+              final Stopwatch? ctcSw =
+                  config.enableDebugLogs ? (Stopwatch()..start()) : null;
+              decision = _ctcScorer.evaluateWordDecision(
+                heads: heads,
+                calibration: cal,
+                strictness: config.matchingStrictness,
+                startSec: currentSegmentTokenStarts[firstTok],
+                endSec: currentSegmentTokenEnds[lastTok],
+                refWord: refWord,
+                altWord: res.cleanAsr,
+              );
+              if (ctcSw != null) {
+                ctcSw.stop();
+                _syncCtcUs += ctcSw.elapsedMicroseconds;
+                _syncCtcCalls++;
+                if (decision != null && decision.frames > _syncMaxCtcFrames) {
+                  _syncMaxCtcFrames = decision.frames;
+                }
               }
+              _ctcCache[cacheKey] = decision;
             }
-            _ctcCache[cacheKey] = decision;
-          }
-          if (decision != null && decision.rejected) {
-            _matcher.lastRejectReason =
-                'ctcLlr[${decision.errorClass.jsonKey}](${decision.score.toStringAsFixed(2)}>=${decision.threshold.toStringAsFixed(2)})';
-            return null;
+            verified = decision != null;
           }
         }
+      }
+      if (decision != null && decision.rejected) {
+        _matcher.lastRejectReason =
+            'ctcLlr[${decision.errorClass.jsonKey}](${decision.score.toStringAsFixed(2)}>=${decision.threshold.toStringAsFixed(2)})';
+        return null;
+      }
+      if (isStrict && !verified) {
+        _matcher.lastRejectReason = 'strictUnverifiedEdit';
+        return null;
       }
     }
     return candidate;
@@ -434,6 +441,41 @@ class DictationSequencer {
   static bool _canBypassFrontier(WordMatchResult m) =>
       m.skippedCons == 0 && m.consEdits == 0;
 
+  bool _shouldHoldTajweedFrontier(
+    int w,
+    VariantMatchResult matchInfo,
+    int asrOffset,
+  ) {
+    if (!isTajweed || _isFinal) return false;
+    final int refEnd = (w + 1 < wordBoundaries.length)
+        ? wordBoundaries[w + 1]
+        : fullPhonemes.length;
+    final int unconsumedLen = currentSegmentAsrText.length - asrOffset;
+    final bool held = HeldFrontierShield.shouldHold(
+      trace: matchInfo.result.trace,
+      refPhonemes: matchInfo.variantForm ?? fullPhonemes,
+      refEnd: matchInfo.variantForm?.length ?? refEnd,
+      charRuleClasses: matchInfo.variantClasses ?? surahCharRuleClasses,
+      wordRules: (surahWordRules != null && w < surahWordRules!.length)
+          ? surahWordRules![w]
+          : const [],
+      tajweedConfig: config.tajweed,
+      recitationSpeed: config.recitationSpeed,
+      asrCharAnchor: asrOffset,
+      segmentTimestamps: currentSegmentTimestamps,
+      segmentCharTokenIndices: currentSegmentCharTokenIndices,
+      segmentTokenStarts: currentSegmentTokenStarts,
+      segmentTokenEnds: currentSegmentTokenEnds,
+      checkFrontier:
+          matchInfo.result.tokensConsumed >= unconsumedLen &&
+          !matchInfo.frontierIsNonCanonicalVariant,
+    );
+    if (held) {
+      _log(() => 'Holding word $w at live frontier');
+    }
+    return held;
+  }
+
   static bool _anchorBeatsFrontier(WordMatchResult anchor, WordMatchResult m0) {
     final bool vulnerable =
         m0.skippedCons >= 2 ||
@@ -469,6 +511,9 @@ class DictationSequencer {
       }
 
       if (m0Info != null && _canBypassFrontier(m0Info.result)) {
+        if (_shouldHoldTajweedFrontier(cursor, m0Info, asrCharAnchor)) {
+          break;
+        }
         _commitGreenAtAnchor(cursor, asrCharAnchor, m0Info, '');
         asrCharAnchor += m0Info.result.tokensConsumed;
         targetWordCursor = cursor + 1;
@@ -544,6 +589,9 @@ class DictationSequencer {
       if (committed) continue;
 
       if (m0Info != null) {
+        if (_shouldHoldTajweedFrontier(cursor, m0Info, asrCharAnchor)) {
+          break;
+        }
         final String skippedAsr =
             (m0Info.result.matchStart > 0 && config.enableDebugLogs)
                 ? currentSegmentAsrText.substring(
@@ -572,7 +620,8 @@ class DictationSequencer {
       break;
     }
 
-    if (asrCharAnchor > _slidingWindowCushion + _slidingWindowTrimBatch) {
+    if (asrCharAnchor > _slidingWindowCushion + _slidingWindowTrimBatch &&
+        asrCharAnchor <= currentSegmentAsrText.length) {
       final int trim = asrCharAnchor - _slidingWindowCushion;
       _trimmedOffset += trim;
       currentSegmentAsrText = currentSegmentAsrText.substring(trim);

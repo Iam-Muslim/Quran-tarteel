@@ -256,8 +256,9 @@ class CtcWordScorer {
   /// Resolves the calibrated Stage-2 LLR rejection threshold (in nats) for a
   /// single-edit [errorClass] under [strictness] without cross-preset fallbacks:
   ///
-  /// - `strict`: `max(0.0, sites[errorClass].balanced)` directly from `calibration.json`
-  ///   (no false greens; consonant edits are already blocked at Stage 1).
+  /// - `strict`: `0.0` (Bayes tie `P(alt) >= P(ref)`) for any calibrated site
+  ///   so no edit passes when the acoustic model favors the edited word over
+  ///   the reference; consonant edits are already blocked at Stage 1.
   /// - `general`: `word.presets.strict.tau` (`0.173%` correct-word flag rate on
   ///   12,172 words in 4.0.0 calibration) — avoids false reds while still rejecting
   ///   high-confidence wrong words.
@@ -269,8 +270,8 @@ class CtcWordScorer {
   }) {
     switch (strictness) {
       case MatchingStrictness.strict:
-        final double? t = calibration.sites[errorClass]?.balanced;
-        return t == null ? null : max(0.0, t);
+        if (!calibration.sites.containsKey(errorClass)) return null;
+        return 0.0;
       case MatchingStrictness.general:
         return calibration.wordTauForStrictness(MatchingStrictness.strict);
       case MatchingStrictness.beginner:
