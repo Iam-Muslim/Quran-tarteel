@@ -1,6 +1,9 @@
 // lib/src/config.dart
 // Pure-Dart configuration models for DTW alignment, auto-reanchor, and Tajweed verification.
 
+import 'calibration.dart';
+import 'core_types.dart';
+
 enum RecitationSpeed {
   fast,
   normal,
@@ -131,10 +134,16 @@ class TajweedConfig {
       );
 }
 
+/// Author-calibrated detector presets from `calibration.json -> word.presets`.
 enum MatchingStrictness {
-  easy,
-  normal,
-  hard,
+  /// `strict`: highest evidence bar (fewest false flags).
+  strict,
+
+  /// `general`: default balanced preset.
+  general,
+
+  /// `beginner`: lowest tau (catches more mistakes).
+  beginner,
 }
 
 class MatchingPolicy {
@@ -142,45 +151,90 @@ class MatchingPolicy {
   final int maxVowelEdits;
   final int maxSkipWords;
   final double vowelEditCost;
-  final double standardInsertionCost;
-  final double standardDeletionCost;
-  final double standardSubstitutionCost;
+  final double vowelSubCost;
+  final double longToShortCost;
+  final double consonantEditCost;
+  final double maxTotalCost;
+  final bool allowTrailingConsonantDeletion;
+  final bool capConsonantEditsByWordLength;
 
   const MatchingPolicy({
-    this.maxConsonantEdits = 1,
-    this.maxVowelEdits = 4,
+    this.maxConsonantEdits = 3,
+    this.maxVowelEdits = 10,
     this.maxSkipWords = 3,
-    this.vowelEditCost = 0.25,
-    this.standardInsertionCost = 0.95,
-    this.standardDeletionCost = 0.95,
-    this.standardSubstitutionCost = 1.10,
+    this.vowelEditCost = 1.35,
+    this.vowelSubCost = 2.05,
+    this.longToShortCost = 0.70,
+    this.consonantEditCost = 2.25,
+    this.maxTotalCost = 6.5,
+    this.allowTrailingConsonantDeletion = true,
+    this.capConsonantEditsByWordLength = true,
   });
 
-  bool get isExactMatch => maxConsonantEdits == 0 && maxVowelEdits == 0;
-  bool get isConsonantExact => maxConsonantEdits == 0;
+  double get resolvedPrefixSkipPenalty => consonantEditCost * 0.5;
 
-  factory MatchingPolicy.fromStrictness(MatchingStrictness strictness) =>
-      switch (strictness) {
-        MatchingStrictness.easy => const MatchingPolicy(
-            maxConsonantEdits: 2,
-            maxVowelEdits: 6,
-            maxSkipWords: 3,
-            vowelEditCost: 0.20,
-            standardInsertionCost: 0.85,
-            standardDeletionCost: 0.90,
-            standardSubstitutionCost: 1.00,
-          ),
-        MatchingStrictness.normal => const MatchingPolicy(),
-        MatchingStrictness.hard => const MatchingPolicy(
-            maxConsonantEdits: 0,
-            maxVowelEdits: 2,
-            maxSkipWords: 3,
-            vowelEditCost: 0.30,
-            standardInsertionCost: 1.05,
-            standardDeletionCost: 1.15,
-            standardSubstitutionCost: 1.25,
-          ),
-      };
+  bool get isExactMatch => maxConsonantEdits == 0 && maxVowelEdits == 0;
+
+  /// Builds Stage-1 DP candidate policy aligned to the three presets:
+  /// - `strict`: no false greens (exact consonants + tight vowel cap + Stage-2 `sites.balanced`).
+  /// - `general`: no false reds with small false-green allowance (Stage-2 `word.presets.strict.tau`).
+  /// - `beginner`: zero false reds (widest Stage-1 caps, no Stage-2 rejection).
+  factory MatchingPolicy.fromCalibration(
+    CalibrationProfile profile, {
+    MatchingStrictness strictness = MatchingStrictness.general,
+  }) {
+    final double? wordTau = profile.wordTauForStrictness(strictness);
+    if (wordTau == null || wordTau <= 0) {
+      throw QuranTarteelException(
+        QuranTarteelErrorCode.missingCalibrationThreshold,
+        'Missing positive word.presets.${strictness.name}.tau in CalibrationProfile',
+      );
+    }
+
+    const double l2s = 0.70;
+    const double vEdit = 1.35;
+    const double vSub = 2.05;
+    const double cEdit = 2.25;
+
+    return switch (strictness) {
+      MatchingStrictness.strict => const MatchingPolicy(
+          maxConsonantEdits: 0,
+          maxVowelEdits: 2,
+          maxSkipWords: 3,
+          vowelEditCost: vEdit,
+          vowelSubCost: vSub,
+          longToShortCost: l2s,
+          consonantEditCost: cEdit,
+          maxTotalCost: 2.5,
+          allowTrailingConsonantDeletion: false,
+          capConsonantEditsByWordLength: true,
+        ),
+      MatchingStrictness.general => const MatchingPolicy(
+          maxConsonantEdits: 3,
+          maxVowelEdits: 10,
+          maxSkipWords: 3,
+          vowelEditCost: vEdit,
+          vowelSubCost: vSub,
+          longToShortCost: l2s,
+          consonantEditCost: cEdit,
+          maxTotalCost: 6.5,
+          allowTrailingConsonantDeletion: true,
+          capConsonantEditsByWordLength: true,
+        ),
+      MatchingStrictness.beginner => const MatchingPolicy(
+          maxConsonantEdits: 4,
+          maxVowelEdits: 14,
+          maxSkipWords: 3,
+          vowelEditCost: vEdit,
+          vowelSubCost: vSub,
+          longToShortCost: l2s,
+          consonantEditCost: cEdit,
+          maxTotalCost: 9.0,
+          allowTrailingConsonantDeletion: true,
+          capConsonantEditsByWordLength: false,
+        ),
+    };
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -191,9 +245,13 @@ class MatchingPolicy {
           maxVowelEdits == other.maxVowelEdits &&
           maxSkipWords == other.maxSkipWords &&
           vowelEditCost == other.vowelEditCost &&
-          standardInsertionCost == other.standardInsertionCost &&
-          standardDeletionCost == other.standardDeletionCost &&
-          standardSubstitutionCost == other.standardSubstitutionCost;
+          vowelSubCost == other.vowelSubCost &&
+          longToShortCost == other.longToShortCost &&
+          consonantEditCost == other.consonantEditCost &&
+          maxTotalCost == other.maxTotalCost &&
+          allowTrailingConsonantDeletion ==
+              other.allowTrailingConsonantDeletion &&
+          capConsonantEditsByWordLength == other.capConsonantEditsByWordLength;
 
   @override
   int get hashCode => Object.hash(
@@ -201,9 +259,12 @@ class MatchingPolicy {
         maxVowelEdits,
         maxSkipWords,
         vowelEditCost,
-        standardInsertionCost,
-        standardDeletionCost,
-        standardSubstitutionCost,
+        vowelSubCost,
+        longToShortCost,
+        consonantEditCost,
+        maxTotalCost,
+        allowTrailingConsonantDeletion,
+        capConsonantEditsByWordLength,
       );
 }
 
@@ -261,6 +322,7 @@ class TrackerConfig {
   final RecitationSpeed recitationSpeed;
   final MatchingStrictness matchingStrictness;
   final MatchingPolicy? _policy;
+  final CalibrationProfile? calibration;
   final bool enableAutoReanchor;
   final int reanchorStallThreshold;
   final ReanchorPolicy reanchor;
@@ -269,8 +331,9 @@ class TrackerConfig {
 
   const TrackerConfig({
     this.recitationSpeed = RecitationSpeed.normal,
-    this.matchingStrictness = MatchingStrictness.normal,
+    this.matchingStrictness = MatchingStrictness.general,
     MatchingPolicy? policy,
+    this.calibration,
     this.enableAutoReanchor = false,
     this.reanchorStallThreshold = defaultReanchorStallThreshold,
     this.reanchor = const ReanchorPolicy(),
@@ -278,71 +341,36 @@ class TrackerConfig {
     this.enableDebugLogs = false,
   }) : _policy = policy;
 
-  MatchingPolicy get policy =>
-      _policy ?? MatchingPolicy.fromStrictness(matchingStrictness);
-
-  factory TrackerConfig.normal({
-    RecitationSpeed speed = RecitationSpeed.normal,
-    MatchingPolicy? policy,
-    bool enableAutoReanchor = false,
-    int reanchorStallThreshold = defaultReanchorStallThreshold,
-    ReanchorPolicy reanchor = const ReanchorPolicy(),
-    TajweedConfig tajweed = const TajweedConfig(),
-    bool enableDebugLogs = false,
-  }) =>
-      TrackerConfig(
-        recitationSpeed: speed,
-        matchingStrictness: MatchingStrictness.normal,
-        policy: policy,
-        enableAutoReanchor: enableAutoReanchor,
-        reanchorStallThreshold: reanchorStallThreshold,
-        reanchor: reanchor,
-        tajweed: tajweed,
-        enableDebugLogs: enableDebugLogs,
+  MatchingPolicy get policy {
+    if (_policy != null) return _policy;
+    if (calibration == null) {
+      throw const QuranTarteelException(
+        QuranTarteelErrorCode.missingCalibrationThreshold,
+        'CalibrationProfile is required to build MatchingPolicy',
       );
+    }
+    return MatchingPolicy.fromCalibration(
+      calibration!,
+      strictness: matchingStrictness,
+    );
+  }
 
-  factory TrackerConfig.fast({
-    MatchingPolicy? policy,
-    bool enableAutoReanchor = true,
-    int reanchorStallThreshold = defaultReanchorStallThreshold,
-    ReanchorPolicy reanchor = const ReanchorPolicy(),
-    TajweedConfig tajweed = const TajweedConfig(),
-    bool enableDebugLogs = false,
-  }) =>
-      TrackerConfig(
-        recitationSpeed: RecitationSpeed.fast,
-        matchingStrictness: MatchingStrictness.easy,
-        policy: policy,
-        enableAutoReanchor: enableAutoReanchor,
-        reanchorStallThreshold: reanchorStallThreshold,
-        reanchor: reanchor,
-        tajweed: tajweed,
-        enableDebugLogs: enableDebugLogs,
+  /// Dynamic tail-wait duration derived directly from model chunk timing.
+  double get trailingWaitSeconds {
+    final double? wait = calibration?.derivedTrailingWaitSeconds;
+    if (wait == null) {
+      throw const QuranTarteelException(
+        QuranTarteelErrorCode.missingCalibrationThreshold,
+        'CalibrationProfile chunkMs is required to derive trailingWaitSeconds',
       );
-
-  factory TrackerConfig.easy({
-    RecitationSpeed speed = RecitationSpeed.fast,
-    MatchingPolicy? policy,
-    bool enableAutoReanchor = false,
-    int reanchorStallThreshold = defaultReanchorStallThreshold,
-    ReanchorPolicy reanchor = const ReanchorPolicy(),
-    TajweedConfig tajweed = const TajweedConfig(),
-    bool enableDebugLogs = false,
-  }) =>
-      TrackerConfig(
-        recitationSpeed: speed,
-        matchingStrictness: MatchingStrictness.easy,
-        policy: policy,
-        enableAutoReanchor: enableAutoReanchor,
-        reanchorStallThreshold: reanchorStallThreshold,
-        reanchor: reanchor,
-        tajweed: tajweed,
-        enableDebugLogs: enableDebugLogs,
-      );
+    }
+    return wait;
+  }
 
   factory TrackerConfig.strict({
-    RecitationSpeed speed = RecitationSpeed.slow,
+    RecitationSpeed speed = RecitationSpeed.normal,
     MatchingPolicy? policy,
+    CalibrationProfile? calibration,
     bool enableAutoReanchor = false,
     int reanchorStallThreshold = defaultReanchorStallThreshold,
     ReanchorPolicy reanchor = const ReanchorPolicy(),
@@ -351,8 +379,53 @@ class TrackerConfig {
   }) =>
       TrackerConfig(
         recitationSpeed: speed,
-        matchingStrictness: MatchingStrictness.hard,
+        matchingStrictness: MatchingStrictness.strict,
         policy: policy,
+        calibration: calibration,
+        enableAutoReanchor: enableAutoReanchor,
+        reanchorStallThreshold: reanchorStallThreshold,
+        reanchor: reanchor,
+        tajweed: tajweed,
+        enableDebugLogs: enableDebugLogs,
+      );
+
+  factory TrackerConfig.general({
+    RecitationSpeed speed = RecitationSpeed.normal,
+    MatchingPolicy? policy,
+    CalibrationProfile? calibration,
+    bool enableAutoReanchor = false,
+    int reanchorStallThreshold = defaultReanchorStallThreshold,
+    ReanchorPolicy reanchor = const ReanchorPolicy(),
+    TajweedConfig tajweed = const TajweedConfig(),
+    bool enableDebugLogs = false,
+  }) =>
+      TrackerConfig(
+        recitationSpeed: speed,
+        matchingStrictness: MatchingStrictness.general,
+        policy: policy,
+        calibration: calibration,
+        enableAutoReanchor: enableAutoReanchor,
+        reanchorStallThreshold: reanchorStallThreshold,
+        reanchor: reanchor,
+        tajweed: tajweed,
+        enableDebugLogs: enableDebugLogs,
+      );
+
+  factory TrackerConfig.beginner({
+    RecitationSpeed speed = RecitationSpeed.normal,
+    MatchingPolicy? policy,
+    CalibrationProfile? calibration,
+    bool enableAutoReanchor = false,
+    int reanchorStallThreshold = defaultReanchorStallThreshold,
+    ReanchorPolicy reanchor = const ReanchorPolicy(),
+    TajweedConfig tajweed = const TajweedConfig(),
+    bool enableDebugLogs = false,
+  }) =>
+      TrackerConfig(
+        recitationSpeed: speed,
+        matchingStrictness: MatchingStrictness.beginner,
+        policy: policy,
+        calibration: calibration,
         enableAutoReanchor: enableAutoReanchor,
         reanchorStallThreshold: reanchorStallThreshold,
         reanchor: reanchor,
@@ -364,6 +437,7 @@ class TrackerConfig {
     RecitationSpeed? recitationSpeed,
     MatchingStrictness? matchingStrictness,
     MatchingPolicy? policy,
+    CalibrationProfile? calibration,
     bool? enableAutoReanchor,
     int? reanchorStallThreshold,
     ReanchorPolicy? reanchor,
@@ -374,6 +448,7 @@ class TrackerConfig {
       recitationSpeed: recitationSpeed ?? this.recitationSpeed,
       matchingStrictness: matchingStrictness ?? this.matchingStrictness,
       policy: policy ?? _policy,
+      calibration: calibration ?? this.calibration,
       enableAutoReanchor: enableAutoReanchor ?? this.enableAutoReanchor,
       reanchorStallThreshold:
           reanchorStallThreshold ?? this.reanchorStallThreshold,
@@ -391,6 +466,7 @@ class TrackerConfig {
           recitationSpeed == other.recitationSpeed &&
           matchingStrictness == other.matchingStrictness &&
           _policy == other._policy &&
+          calibration == other.calibration &&
           enableAutoReanchor == other.enableAutoReanchor &&
           reanchorStallThreshold == other.reanchorStallThreshold &&
           reanchor == other.reanchor &&
@@ -402,6 +478,7 @@ class TrackerConfig {
         recitationSpeed,
         matchingStrictness,
         _policy,
+        calibration,
         enableAutoReanchor,
         reanchorStallThreshold,
         reanchor,

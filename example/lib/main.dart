@@ -208,6 +208,9 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
       final client = await TajweedClient.create(apiKey, options: _clientOptions);
       final model = await client.model();
       _model = model;
+      // 4.2.2+ opens cached models immediately without prefetch; trigger a
+      // non-blocking prefetch so newer server releases stage for next start.
+      unawaited(client.prefetch().catchError((_) {}));
 
       final scorer = QuranScorer(
         repository: _repository,

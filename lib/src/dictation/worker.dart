@@ -59,6 +59,7 @@ class SyncStreamCommand extends IsolateCommand {
   final List<double>? tokenStarts;
   final List<double>? tokenEnds;
   final double tailSilenceSeconds;
+  final AcousticHeadWindow? headWindow;
 
   const SyncStreamCommand({
     required this.asrText,
@@ -73,6 +74,7 @@ class SyncStreamCommand extends IsolateCommand {
     this.tokenStarts,
     this.tokenEnds,
     this.tailSilenceSeconds = 0.0,
+    this.headWindow,
   });
 }
 
@@ -251,6 +253,7 @@ class PhonemeAlignmentIsolate {
     int baseCharOffset = 0,
     int segmentId = 0,
     double tailSilenceSeconds = 0.0,
+    AcousticHeadWindow? headWindow,
   ]) {
     send(
       SyncStreamCommand(
@@ -266,6 +269,7 @@ class PhonemeAlignmentIsolate {
         tokenStarts: tokenStarts,
         tokenEnds: tokenEnds,
         tailSilenceSeconds: tailSilenceSeconds,
+        headWindow: headWindow,
       ),
     );
   }

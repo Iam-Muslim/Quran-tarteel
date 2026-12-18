@@ -3,11 +3,13 @@
 
 import 'dart:math';
 
+import '../calibration.dart';
 import '../config.dart';
 import '../core_types.dart';
 import '../reference/words_phonemes_loader.dart';
 import '../tajweed/tajweed_engine.dart';
 import 'auto_reanchor.dart';
+import 'ctc_scorer.dart';
 import 'word_matcher.dart';
 import 'worker.dart';
 
@@ -36,6 +38,7 @@ class DictationSequencer {
   List<double> currentSegmentTokenDurations = [];
   List<double> currentSegmentTokenStarts = [];
   List<double> currentSegmentTokenEnds = [];
+  AcousticHeadWindow? _headWindow;
   int asrCharAnchor = 0;
   int _trimmedOffset = 0;
   int _activeSegmentId = 0;
@@ -50,7 +53,14 @@ class DictationSequencer {
   double _tailSilenceSeconds = 0.0;
 
   final QuranDictationMatcher _matcher = QuranDictationMatcher();
+  final CtcWordScorer _ctcScorer = CtcWordScorer();
   TrackerConfig config = const TrackerConfig();
+  MatchingPolicy? _cachedPolicy;
+  double? _cachedTrailingWaitSeconds;
+  final Map<String, CtcWordDecision?> _ctcCache = {};
+  int _syncCtcUs = 0;
+  int _syncCtcCalls = 0;
+  int _syncMaxCtcFrames = 0;
   TajweedEngine _tajweedEngine = const TajweedEngine();
 
   DictationSequencer(this.onEvent);
@@ -80,8 +90,15 @@ class DictationSequencer {
 
   void updateConfig(TrackerConfig newConfig) {
     config = newConfig;
+    _cachedPolicy = null;
+    _cachedTrailingWaitSeconds = null;
     _rebuildTajweedEngine();
   }
+
+  MatchingPolicy get _resolvedPolicy => _cachedPolicy ??= config.policy;
+
+  double get _resolvedTrailingWaitSeconds =>
+      _cachedTrailingWaitSeconds ??= config.trailingWaitSeconds;
 
   void updateTajweedConfig(TajweedConfig newTajweedConfig) {
     config = config.copyWith(tajweed: newTajweedConfig);
@@ -118,6 +135,7 @@ class DictationSequencer {
     currentSegmentTokenDurations = [];
     currentSegmentTokenStarts = [];
     currentSegmentTokenEnds = [];
+    _headWindow = null;
     asrCharAnchor = 0;
     _trimmedOffset = 0;
     _lastReanchorAttemptOffset = -1;
@@ -220,13 +238,23 @@ class DictationSequencer {
     currentSegmentTokenDurations = cmd.tokenDurations ?? [];
     currentSegmentTokenStarts = cmd.tokenStarts ?? [];
     currentSegmentTokenEnds = cmd.tokenEnds ?? [];
+    if (cmd.headWindow != null || cmd.isNewSegment) {
+      _headWindow = cmd.headWindow;
+    }
+    _ctcCache.clear();
+    _syncCtcUs = 0;
+    _syncCtcCalls = 0;
+    _syncMaxCtcFrames = 0;
     _processSequence();
     if (sw != null) {
       sw.stop();
       if (sw.elapsedMilliseconds >= 50) {
+        final int ctcMs = _syncCtcUs ~/ 1000;
         _log(
           () => 'Slow syncStream: ${sw.elapsedMilliseconds}ms '
-              '(asrLen=${cmd.asrText.length}, cursor=$targetWordCursor)',
+              '(asrLen=${cmd.asrText.length}, cursor=$targetWordCursor, '
+              'ctcMs=$ctcMs, ctcCalls=$_syncCtcCalls, '
+              'maxCtcFrames=$_syncMaxCtcFrames)',
           level: QuranTarteelLogLevel.warning,
         );
       }
@@ -242,7 +270,7 @@ class DictationSequencer {
     final int refEnd = (wordIndex + 1 < wordBoundaries.length)
         ? wordBoundaries[wordIndex + 1]
         : fullPhonemes.length;
-    return VariantWordMatcher.matchWithForms(
+    final VariantMatchResult? candidate = VariantWordMatcher.matchWithForms(
       matcher: _matcher,
       fullPhonemes: fullPhonemes,
       surahCharRuleClasses: surahCharRuleClasses,
@@ -259,7 +287,67 @@ class DictationSequencer {
       strictSkip: strictSkip,
       isFinal: _isFinal,
       tailSilenceSeconds: _tailSilenceSeconds,
+      resolvedPolicy: _resolvedPolicy,
+      resolvedTrailingWaitSeconds: _resolvedTrailingWaitSeconds,
     );
+    if (candidate == null) return null;
+
+    final CalibrationProfile? cal = config.calibration;
+    final AcousticHeadWindow? heads = _headWindow;
+    final res = candidate.result;
+    if (cal != null &&
+        heads != null &&
+        cal.wordValidated &&
+        config.matchingStrictness != MatchingStrictness.beginner &&
+        (res.consEdits > 0 || res.vowelEdits > 0)) {
+      final int firstChar = asrOffset + res.matchStart;
+      final int lastChar = asrOffset + res.tokensConsumed - 1;
+      if (firstChar >= 0 &&
+          lastChar >= firstChar &&
+          lastChar < currentSegmentCharTokenIndices.length) {
+        final int firstTok = currentSegmentCharTokenIndices[firstChar];
+        final int lastTok = currentSegmentCharTokenIndices[lastChar];
+        if (firstTok >= 0 &&
+            lastTok >= firstTok &&
+            lastTok < currentSegmentTokenEnds.length &&
+            firstTok < currentSegmentTokenStarts.length) {
+          final String refWord = candidate.variantForm ?? _getWordReference(wordIndex);
+          final String cacheKey =
+              '$wordIndex:$firstTok:$lastTok:$refWord:${res.cleanAsr}';
+          final CtcWordDecision? decision;
+          if (_ctcCache.containsKey(cacheKey)) {
+            decision = _ctcCache[cacheKey];
+          } else {
+            final Stopwatch? ctcSw =
+                config.enableDebugLogs ? (Stopwatch()..start()) : null;
+            decision = _ctcScorer.evaluateWordDecision(
+              heads: heads,
+              calibration: cal,
+              strictness: config.matchingStrictness,
+              startSec: currentSegmentTokenStarts[firstTok],
+              endSec: currentSegmentTokenEnds[lastTok],
+              refWord: refWord,
+              altWord: res.cleanAsr,
+            );
+            if (ctcSw != null) {
+              ctcSw.stop();
+              _syncCtcUs += ctcSw.elapsedMicroseconds;
+              _syncCtcCalls++;
+              if (decision != null && decision.frames > _syncMaxCtcFrames) {
+                _syncMaxCtcFrames = decision.frames;
+              }
+            }
+            _ctcCache[cacheKey] = decision;
+          }
+          if (decision != null && decision.rejected) {
+            _matcher.lastRejectReason =
+                'ctcLlr[${decision.errorClass.jsonKey}](${decision.score.toStringAsFixed(2)}>=${decision.threshold.toStringAsFixed(2)})';
+            return null;
+          }
+        }
+      }
+    }
+    return candidate;
   }
 
   void _commitGreenAtAnchor(
@@ -389,11 +477,20 @@ class DictationSequencer {
         continue;
       }
 
+      // While cursor is only waiting for its own trailing phoneme/consonant
+      // at the live frontier (buffer ends inside cursor with no trailing cons),
+      // hold rather than letting lookahead steal pieces of this partial word.
+      if ((skip0RejectReason == 'waitingTrailingPhoneme' ||
+              skip0RejectReason == 'waitingTrailingConsonant') &&
+          _isAsrVowelAlignedPrefixOfWord(cursor, asrCharAnchor)) {
+        break;
+      }
+
       bool committed = false;
       bool heldForLookahead = false;
       for (
         int skip = 1;
-        skip <= config.policy.maxSkipWords && cursor + skip < wordCount;
+        skip <= _resolvedPolicy.maxSkipWords && cursor + skip < wordCount;
         skip++
       ) {
         final int w = cursor + skip;
@@ -409,8 +506,7 @@ class DictationSequencer {
         final bool isLastInSurah = w + 1 >= wordCount;
         if (isLastInSurah) {
           if (!_isFinal &&
-              _tailSilenceSeconds <
-                  QuranDictationMatcher.trailingPhonemeWaitSeconds &&
+              _tailSilenceSeconds < _resolvedTrailingWaitSeconds &&
               _isAsrVowelAlignedPrefixOfWord(cursor, asrCharAnchor)) {
             heldForLookahead = true;
             break;

@@ -4,6 +4,19 @@ import 'package:quran_tarteel/src/dictation/auto_reanchor.dart';
 import 'package:quran_tarteel/src/dictation/sequencer.dart';
 import 'package:quran_tarteel/src/dictation/worker.dart';
 
+final CalibrationProfile _testCal = CalibrationProfile.tryParseJson(r'''
+{
+  "format": "quranlab.tajweed-calibration/1",
+  "default_context": "c16_l64",
+  "contexts": {
+    "c16_l64": {
+      "fusion": {"heads": ["log_probs", "inter1_log_probs"], "a": {"cons_sub": 0.5, "cons_del": 0.5, "default": 0.8}, "clip": [-30, 30]},
+      "word": {"status": "validated", "presets": {"strict": {"tau": 7.0224}, "general": {"tau": 5.5368}, "beginner": {"tau": 3.9759}}}
+    }
+  }
+}
+''')!;
+
 void main() {
   group('AutoReanchorFinder', () {
 
@@ -78,7 +91,8 @@ void main() {
   group('DictationSequencer lookahead skip boundary', () {
     test('does not bypass next-word check at last word of ayah when surah continues', () {
       final events = <IsolateEvent>[];
-      final seq = DictationSequencer(events.add);
+      final seq = DictationSequencer(events.add)
+        ..updateConfig(TrackerConfig(calibration: _testCal));
       final words = ['ءiذaa', 'رuجaتi', 'لءaرضu', 'رaجaa', 'وaبuسaتi'];
       final full = words.join('');
       final boundaries = <int>[0];
@@ -141,7 +155,8 @@ void main() {
 
     test('bypasses next-word check at last word of surah', () {
       final events = <IsolateEvent>[];
-      final seq = DictationSequencer(events.add);
+      final seq = DictationSequencer(events.add)
+        ..updateConfig(TrackerConfig(calibration: _testCal));
       final words = ['ءiذaa', 'رuجaتi', 'لءaرضu', 'رaجaa'];
       final full = words.join('');
       final boundaries = <int>[0];

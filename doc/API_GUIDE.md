@@ -287,8 +287,9 @@ Repository loading guard: calling `repo.loadJsonString(...)` / `loadJsonMap(...)
 
 `quranlab_tajweedformer` (`^4.2.2`) handles downloads, verification, retries, backup failover, background model updates, and hardware attestation natively — handle `TajweedError` directly in `catch`:
 
-- **Non-disruptive updates, reference pack, accelerator & session reporting (`4.2.0+`):**
-  - Newer model builds download beside the active one, run an on-device trial, and only become active on a subsequent `client.model()` call after `model.close()` or app restart.
+- **Non-disruptive auto-updates, reference pack, accelerator & session reporting (`4.2.0+`):**
+  - Keep `version: null` (default) on `client.model()` and pass `appVersion` in `TajweedClientOptions` so Quran Lab serves the latest compatible model release for your app automatically.
+  - Newer model builds download beside the active one, run an on-device trial, and only become active on a subsequent `client.model()` call after `model.close()` or app restart. Calling `unawaited(client.prefetch().catchError((_) {}))` after `client.model()` returns ensures cached installs proactively stage newer server releases during short sessions too.
   - `session.reportRecited(...)` reports where the learner recited: reporting during the take or within 30 seconds after it ends avoids a redundant SDK ayah search.
   - `model.reference` (`fetch()`, `words()`, `crossAyah()`, `names()`) exposes Quran Lab's raw reference pack when needed, while `QuranRepository.loadBundled()` continues to power `quran_tarteel`'s `1..11` rule taxonomy and word alignment.
   - `TajweedClientOptions(accelerator: false)` (`4.2.2+`) keeps the Neural Engine off on iOS when all takes should run on the CPU engine.

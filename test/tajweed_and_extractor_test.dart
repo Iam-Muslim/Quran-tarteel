@@ -178,8 +178,53 @@ void main() {
         wordBarId: 1,
         frameMs: 40,
       );
-      expect(alts['ق'.codeUnitAt(0)], closeTo(0.8, 1e-6));
-      expect(alts['ل'.codeUnitAt(0)], closeTo(0.2, 1e-6));
+      expect(alts['ق'], closeTo(0.8, 1e-6));
+      expect(alts['ل'], closeTo(0.2, 1e-6));
+    });
+
+    test('extractTokenAltProbs keeps long madd tokens (aa/ii/uu) separate from short vowels (a/i/u)', () {
+      const token = TajweedToken(
+        id: 2,
+        name: 'aa',
+        firstMs: 0,
+        peakMs: 0,
+        lastMs: 0,
+        confidence: 0.7,
+      );
+      final frames = [
+        TajweedFrame(
+          index: 0,
+          top: 2,
+          topLogProb: log(0.60),
+          runnerUp: 3,
+          runnerUpLogProb: log(0.25),
+          margin: log(0.60) - log(0.25),
+          topK: const [2, 3, 4, 5, 6, 7],
+          topKLogProbs: [
+            log(0.60), // aa
+            log(0.25), // a
+            log(0.06), // ii
+            log(0.04), // i
+            log(0.03), // uu
+            log(0.02), // u
+          ],
+        ),
+      ];
+      final alts = TajweedTakeDecoder.extractTokenAltProbs(
+        token: token,
+        frames: frames,
+        vocabNames: const ['<blk>', '|', 'aa', 'a', 'ii', 'i', 'uu', 'u'],
+        blankId: 0,
+        wordBarId: 1,
+        frameMs: 40,
+      );
+      expect(alts['aa'], closeTo(0.60, 1e-6));
+      expect(alts['a'], closeTo(0.25, 1e-6));
+      expect(alts['ii'], closeTo(0.06, 1e-6));
+      expect(alts['i'], closeTo(0.04, 1e-6));
+      expect(alts['uu'], closeTo(0.03, 1e-6));
+      expect(alts['u'], closeTo(0.02, 1e-6));
+      expect(alts.length, 6);
     });
 
     test('decodes TajweedHeads directly without any QuranRepository', () {

@@ -20,6 +20,19 @@ const String _syntheticJson = '''
 }
 ''';
 
+final CalibrationProfile _testCal = CalibrationProfile.tryParseJson(r'''
+{
+  "format": "quranlab.tajweed-calibration/1",
+  "default_context": "c16_l64",
+  "contexts": {
+    "c16_l64": {
+      "fusion": {"heads": ["log_probs", "inter1_log_probs"], "a": {"cons_sub": 0.5, "cons_del": 0.5, "default": 0.8}, "clip": [-30, 30]},
+      "word": {"status": "validated", "presets": {"strict": {"tau": 7.0224}, "general": {"tau": 5.5368}, "beginner": {"tau": 3.9759}}}
+    }
+  }
+}
+''')!;
+
 void main() {
   group('QuranRepository & words_phonemes.json strict loading', () {
     test('rejects malformed or schema-invalid JSON with QuranTarteelException', () {
@@ -86,8 +99,9 @@ void main() {
       final repo = QuranRepository.fromJsonString(_syntheticJson);
       final scorer = QuranScorer(
         repository: repo,
-        config: const TrackerConfig(
-          tajweed: TajweedConfig(),
+        config: TrackerConfig(
+          calibration: _testCal,
+          tajweed: const TajweedConfig(),
         ),
         isTajweed: true,
       );
@@ -183,6 +197,7 @@ void main() {
       final repo = QuranRepository.fromJsonString(_syntheticJson);
       final scorer = QuranScorer(
         repository: repo,
+        config: TrackerConfig(calibration: _testCal),
         isTajweed: false,
       );
       final logs = <QuranTarteelLog>[];
@@ -270,7 +285,10 @@ void main() {
       final repo = QuranRepository.fromJsonString(_syntheticJson);
       final scorer = QuranScorer(
         repository: repo,
-        config: TrackerConfig.easy(enableAutoReanchor: false),
+        config: TrackerConfig.strict(
+          calibration: _testCal,
+          enableAutoReanchor: false,
+        ),
         isTajweed: true,
       );
       await scorer.initialize();

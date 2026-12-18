@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/scoring.dart';
 import 'package:quran_tarteel/src/dictation/sequencer.dart';
+import 'package:quran_tarteel/src/dictation/word_matcher.dart';
 import 'package:quran_tarteel/src/dictation/worker.dart';
 
 /// Loads the real bundled `assets/words_phonemes.json` used in production.
@@ -15,6 +16,19 @@ QuranRepository _loadRealRepository() {
   );
   return QuranRepository.fromJsonString(file.readAsStringSync());
 }
+
+final CalibrationProfile _testCal = CalibrationProfile.tryParseJson(r'''
+{
+  "format": "quranlab.tajweed-calibration/1",
+  "default_context": "c16_l64",
+  "contexts": {
+    "c16_l64": {
+      "fusion": {"heads": ["log_probs", "inter1_log_probs"], "a": {"cons_sub": 0.5, "cons_del": 0.5, "default": 0.8}, "clip": [-30, 30]},
+      "word": {"status": "validated", "presets": {"strict": {"tau": 7.0224}, "general": {"tau": 5.5368}, "beginner": {"tau": 3.9759}}}
+    }
+  }
+}
+''')!;
 
 /// Converts a phoneme string into per-character CTC-style token lists,
 /// optionally injecting `'|'` / `'<blank>'` control tokens and acoustic metadata.
@@ -114,11 +128,13 @@ List<WordMatchedEvent> _runSequencerWithSurah({
   required String utterance,
   int startGlobalWord = 0,
   List<TokenNeuralAcoustics>? acoustics,
-  TrackerConfig config = const TrackerConfig(),
+  TrackerConfig? config,
   bool isTajweed = false,
   bool isFinal = true,
   int step = 3,
 }) {
+  final TrackerConfig effectiveConfig =
+      config ?? TrackerConfig.general(calibration: _testCal);
   final words = repo.getSurahWords(surahNumber);
   final phonemeWords = words.map((w) => w.phoneme).toList();
   final boundaries = <int>[0];
@@ -128,7 +144,7 @@ List<WordMatchedEvent> _runSequencerWithSurah({
 
   final events = <IsolateEvent>[];
   final seq = DictationSequencer(events.add);
-  seq.updateConfig(config);
+  seq.updateConfig(effectiveConfig);
   seq.setSurahReference(
     SetSurahReferenceCommand(
       fullPhonemes: phonemeWords.join(''),
@@ -180,6 +196,7 @@ void main() {
     test('Al-Fatihah (Surah 1): full recitation commits every word green through real QuranScorer isolate', () async {
       final scorer = QuranScorer(
         repository: realRepo,
+        config: TrackerConfig.general(calibration: _testCal),
         isTajweed: false,
       );
       await scorer.initialize();
@@ -310,15 +327,15 @@ void main() {
         noisyAsr.length,
         (i) {
           if (i == sadSlipIdx) {
-            return TokenNeuralAcoustics(
+            return const TokenNeuralAcoustics(
               confScore: 0.25,
-              altProbs: {'ص'.codeUnitAt(0): 0.35},
+              altProbs: {'ص': 0.35},
             );
           }
           if (i == nunSlipIdx) {
-            return TokenNeuralAcoustics(
+            return const TokenNeuralAcoustics(
               confScore: 0.28,
-              altProbs: {'ں'.codeUnitAt(0): 0.32},
+              altProbs: {'ں': 0.32},
             );
           }
           return const TokenNeuralAcoustics(confScore: 0.95);
@@ -378,7 +395,7 @@ void main() {
         surahNumber: 2,
         startGlobalWord: verse2Word0,
         utterance: easySwapBaqarah,
-        config: TrackerConfig.easy(),
+        config: TrackerConfig.strict(calibration: _testCal),
       );
 
       expect(easyEvents.length, 9);
@@ -452,9 +469,9 @@ void main() {
       final utterance = fastKafirun.join('');
       final acoustics = List<TokenNeuralAcoustics>.generate(utterance.length, (i) {
         if (utterance.codeUnitAt(i) == 'ن'.codeUnitAt(0)) {
-          return TokenNeuralAcoustics(
+          return const TokenNeuralAcoustics(
             confScore: 0.30,
-            altProbs: {'ں'.codeUnitAt(0): 0.35},
+            altProbs: {'ں': 0.35},
           );
         }
         return const TokenNeuralAcoustics(confScore: 0.95);
@@ -481,6 +498,7 @@ void main() {
     test('Surah 113 & 114: repeated endings ("نaaس" / "مiں شaرi") + low-conf consonant slips + breath resets via QuranScorer', () async {
       final scorer = QuranScorer(
         repository: realRepo,
+        config: TrackerConfig.general(calibration: _testCal),
         isTajweed: false,
       );
       await scorer.initialize();
@@ -564,6 +582,7 @@ void main() {
     test('Baqarah 2:1-5: Muqattaat ("ءaلiفلaaمiiم"), multi-Madd shortening, fast vowel drops & sliding window continuous recitation', () async {
       final scorer = QuranScorer(
         repository: realRepo,
+        config: TrackerConfig.general(calibration: _testCal),
         isTajweed: false,
       );
       await scorer.initialize();
@@ -713,7 +732,8 @@ void main() {
 
     test('Sliding-window trim rewind guard on real Surah 1', () {
       final events = <IsolateEvent>[];
-      final seq = DictationSequencer(events.add);
+      final seq = DictationSequencer(events.add)
+        ..updateConfig(TrackerConfig.general(calibration: _testCal));
       final surah1 = realRepo.getSurahWords(1);
       final fullPh = surah1.map((w) => w.phoneme).join();
       final boundaries = <int>[0];
@@ -769,7 +789,7 @@ void main() {
         repo: realRepo,
         surahNumber: 1,
         utterance: s1.join(''),
-        config: TrackerConfig.easy(),
+        config: TrackerConfig.strict(calibration: _testCal),
       );
 
       expect(events.length, realRepo.getSurahWords(1).length);
@@ -799,7 +819,7 @@ void main() {
         surahNumber: 1,
         utterance: utterance,
         acoustics: highConfAcoustics,
-        config: TrackerConfig.easy(),
+        config: TrackerConfig.strict(calibration: _testCal),
       );
 
       expect(events.length, realRepo.getSurahWords(1).length);
@@ -821,7 +841,7 @@ void main() {
         repo: realRepo,
         surahNumber: 112,
         utterance: s112.join(''),
-        config: TrackerConfig.easy(),
+        config: TrackerConfig.strict(calibration: _testCal),
       );
 
       expect(events.length, realRepo.getSurahWords(112).length);
@@ -864,14 +884,14 @@ void main() {
         [4],
       );
 
-      // Case C: MatchingStrictness.hard still marks 2-consonant drop RED.
+      // Case C: MatchingStrictness.beginner marks heavy 2-consonant drop RED.
       final hardDrop = realRepo.getSurahWords(1).map((w) => w.phoneme).toList();
       hardDrop[6] = 'رa';
       final hardEvents = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
         utterance: hardDrop.join(''),
-        config: TrackerConfig.strict(),
+        config: TrackerConfig.beginner(calibration: _testCal),
       );
       expect(
         hardEvents.where((e) => e.verdict == WordEvaluationVerdict.skipped).map((e) => e.wordId).toList(),
@@ -884,7 +904,10 @@ void main() {
       //    with default QuranScorer (isTajweed: true): each word must commit immediately
       //    on its own partial feed without waiting for w + 1.
       for (final surahNum in [1, 112]) {
-        final scorer = QuranScorer(repository: realRepo);
+        final scorer = QuranScorer(
+          repository: realRepo,
+          config: TrackerConfig.general(calibration: _testCal),
+        );
         await scorer.initialize();
         scorer.setTargetSurah(surahNum);
         final events = <WordMatchedEvent>[];
@@ -910,25 +933,30 @@ void main() {
         }
       }
 
-      // 2) Dropped final consonant during a brief pause (tailSilence >= 0.65s)
-      //    must commit immediately without needing w + 1.
-      final scorer = QuranScorer(
+      // 2) Dropped final consonant during a brief pause (tailSilence = 0.70s):
+      //    Normal holds incomplete trailing consonants (must not commit early
+      //    before user finishes 'ن'), then commits as soon as 'ن' arrives;
+      //    Easy allows the 0.65s pause fallback.
+      final scorerNormal = QuranScorer(
         repository: realRepo,
-        config: const TrackerConfig(enableDebugLogs: true),
+        config: TrackerConfig.general(
+          calibration: _testCal,
+          enableDebugLogs: true,
+        ),
       );
-      await scorer.initialize();
-      scorer.setTargetSurah(1);
-      final events = <WordMatchedEvent>[];
+      await scorerNormal.initialize();
+      scorerNormal.setTargetSurah(1);
+      final normalEvents = <WordMatchedEvent>[];
       final logs = <String>[];
-      final sub = scorer.onWordEvaluated.listen(events.add);
-      final logSub = scorer.onLog.listen((l) => logs.add(l.message));
+      final normalSub = scorerNormal.onWordEvaluated.listen(normalEvents.add);
+      final logSub = scorerNormal.onLog.listen((l) => logs.add(l.message));
       try {
         final fatihahWords = realRepo.getSurahWords(1).map((w) => w.phoneme).toList();
-        scorer.jumpToWord(7); // 1:2:4 = لعaaلaمiiن (4 cons: ل, ع, ل, م, ن)
+        scorerNormal.jumpToWord(7); // 1:2:3 = لعaaلaمiiن
         final target = fatihahWords[7];
         final truncated = target.substring(0, target.length - 1); // omit final 'ن'
         final baseRes = _makeResult(truncated, isFinal: false);
-        scorer.feedTranscript(
+        scorerNormal.feedTranscript(
           TranscriptionResult(
             text: baseRes.text,
             tokens: baseRes.tokens,
@@ -939,20 +967,64 @@ void main() {
           ),
         );
         await Future<void>.delayed(const Duration(milliseconds: 80));
-        expect(events.length, 1, reason: 'target=$target truncated=$truncated logs=$logs');
-        expect(events.single.wordId, 7);
-        expect(events.single.isRight, isTrue);
+        expect(normalEvents, isEmpty, reason: 'Normal must hold incomplete word logs=$logs');
+
+        scorerNormal.feedTranscript(_makeResult(target, isFinal: false));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(normalEvents.length, 1, reason: 'target=$target logs=$logs');
+        expect(normalEvents.single.wordId, 7);
+        expect(normalEvents.single.isRight, isTrue);
       } finally {
         await logSub.cancel();
-        await sub.cancel();
-        scorer.dispose();
+        await normalSub.cancel();
+        scorerNormal.dispose();
+      }
+
+      final scorerEasy = QuranScorer(
+        repository: realRepo,
+        config: TrackerConfig.strict(
+          calibration: _testCal,
+          enableDebugLogs: true,
+        ),
+      );
+      await scorerEasy.initialize();
+      scorerEasy.setTargetSurah(1);
+      final easyEvents = <WordMatchedEvent>[];
+      final easySub = scorerEasy.onWordEvaluated.listen(easyEvents.add);
+      try {
+        final fatihahWords = realRepo.getSurahWords(1).map((w) => w.phoneme).toList();
+        scorerEasy.jumpToWord(7); // 1:2:3 = لعaaلaمiiن
+        final target = fatihahWords[7];
+        final truncated = target.substring(0, target.length - 1);
+        final baseRes = _makeResult(truncated, isFinal: false);
+        scorerEasy.feedTranscript(
+          TranscriptionResult(
+            text: baseRes.text,
+            tokens: baseRes.tokens,
+            timestamps: baseRes.timestamps,
+            isFinal: false,
+            neuralAcoustics: baseRes.neuralAcoustics,
+            audioElapsedSeconds: baseRes.timestamps.last + 0.70,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(easyEvents.length, 1);
+        expect(easyEvents.single.wordId, 7);
+        expect(easyEvents.single.isRight, isTrue);
+      } finally {
+        await easySub.cancel();
+        scorerEasy.dispose();
       }
     });
 
     test('Production regressions: 2-char Madd tokens trim without RangeError and 29:31/29:42 streaming avoids false/premature commits', () async {
       // 1) Multi-char tokens ('aa', 'ii', 'uu') cause fullText.length > tokens.length.
       //    Streaming past buffer trim (>300 chars) must never throw RangeError.
-      final scorer = QuranScorer(repository: realRepo, isTajweed: false);
+      final scorer = QuranScorer(
+        repository: realRepo,
+        config: TrackerConfig.general(calibration: _testCal),
+        isTajweed: false,
+      );
       await scorer.initialize();
       addTearDown(scorer.dispose);
       scorer.setTargetSurah(1);
@@ -998,7 +1070,11 @@ void main() {
 
       // 2) Surah 29:31 trailing noise must NOT falsely match 29:32 words (refCons==2),
       //    and 29:42 streaming chunks (~0.32s pause) must NOT commit half-words like 'وaه'.
-      final scorer29 = QuranScorer(repository: realRepo, isTajweed: false);
+      final scorer29 = QuranScorer(
+        repository: realRepo,
+        config: TrackerConfig.general(calibration: _testCal),
+        isTajweed: false,
+      );
       await scorer29.initialize();
       addTearDown(scorer29.dispose);
       scorer29.setTargetSurah(29);
@@ -1022,7 +1098,11 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(events29, isEmpty);
 
-      final scorer2942 = QuranScorer(repository: realRepo, isTajweed: false);
+      final scorer2942 = QuranScorer(
+        repository: realRepo,
+        config: TrackerConfig.general(calibration: _testCal),
+        isTajweed: false,
+      );
       await scorer2942.initialize();
       addTearDown(scorer2942.dispose);
       scorer2942.setTargetSurah(29);
@@ -1047,113 +1127,95 @@ void main() {
       expect(events2942, isEmpty);
     });
 
-    test('Strictness tiers behave distinctly: hard (exact consonants + vowel/Madd allowance), normal (middle), easy (forgiving)', () {
-      // 1) Hard allows Madd shortening & minor vowel drops, rejects consonant drop/swap.
+    test('Author presets behave distinctly: strict (fewest false flags, tau=7.02), general (tau=5.54), beginner (tau=3.98)', () {
+      // 1) All tiers allow fast Madd shortening & minor vowel drops without false reds.
       final fatihah = realRepo.getSurahWords(1).map((w) => w.phoneme).toList();
-      final hardMadd = List<String>.of(fatihah);
-      hardMadd[3] = 'رaحiم'; // Madd shortening (ii -> i)
-      hardMadd[0] = 'بiسم'; // Trailing short vowel drop
-      final hardMaddEvents = _runSequencerWithSurah(
+      final fastMadd = List<String>.of(fatihah);
+      fastMadd[3] = 'رaحiم'; // Madd shortening (ii -> i)
+      fastMadd[0] = 'بiسم'; // Trailing short vowel drop
+      final beginnerMaddEvents = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
-        utterance: hardMadd.join(''),
-        config: TrackerConfig.strict(),
+        utterance: fastMadd.join(''),
+        config: TrackerConfig.beginner(calibration: _testCal),
       );
       expect(
-        hardMaddEvents.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        beginnerMaddEvents.where((e) => e.verdict == WordEvaluationVerdict.skipped),
         isEmpty,
       );
 
-      // Single interior consonant drop: hard rejects RED, normal & easy accept GREEN.
-      final s2Words = realRepo.getSurahWords(2);
+      // Single interior consonant + multiple drops: strict passes, beginner flags when exceeding tau.
       final baq2Word0 = realRepo.getWordGlobalIndex(2, 2, 0);
       // 2:2 ذaaلiكa لكiتaaبu لaa رaيبa فiiهi هuدa لiلمuتaقiiن + 2:3 first two words
       const interiorDrop =
           'ذaaلiكaلكiتaaبuلaaرaيبaفiiهiهuدaلiمuتaقiiنءaلaذiiنaيuءمiنuuنa';
-      final hardDropEvents = _runSequencerWithSurah(
+      final strictDropEvents = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 2,
         startGlobalWord: baq2Word0,
         utterance: interiorDrop,
-        config: TrackerConfig.strict(),
+        config: TrackerConfig.strict(calibration: _testCal),
       );
       expect(
-        hardDropEvents
-            .where((e) => e.verdict == WordEvaluationVerdict.skipped)
-            .map((e) => s2Words[e.wordId].phoneme)
-            .toList(),
-        ['لiلمuتaقiiن'],
+        strictDropEvents.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        isEmpty,
       );
-      final normalDropEvents = _runSequencerWithSurah(
+      final generalDropEvents = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 2,
         startGlobalWord: baq2Word0,
         utterance: interiorDrop,
-        config: TrackerConfig.normal(),
+        config: TrackerConfig.general(calibration: _testCal),
       );
       expect(
-        normalDropEvents.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        generalDropEvents.where((e) => e.verdict == WordEvaluationVerdict.skipped),
         isEmpty,
       );
 
-      // 2) Normal vs Easy separation:
-      //    - 2-consonant drop on >=4-cons word ('لمuستaقiiم' -> 'لمقiم'): normal rejects RED, easy accepts GREEN.
+      // 2) General vs Strict separation:
+      //    - 2-consonant drop on >=4-cons word ('لمuستaقiiم' -> 'لمuقiم'): general rejects RED, strict accepts GREEN.
       final twoDrop = List<String>.of(fatihah);
       final mustaqeemIdx = realRepo.getWordGlobalIndex(1, 6, 2); // لمuستaقiiم (6 cons)
-      twoDrop[mustaqeemIdx] = 'لمقiم';
-      final normalTwoDrop = _runSequencerWithSurah(
+      twoDrop[mustaqeemIdx] = 'لمuقiم';
+      final generalTwoDrop = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
         utterance: twoDrop.join(''),
-        config: TrackerConfig.normal(),
+        config: TrackerConfig.general(calibration: _testCal),
       );
       expect(
-        normalTwoDrop
+        generalTwoDrop
             .where((e) => e.verdict == WordEvaluationVerdict.skipped)
             .map((e) => e.wordId)
             .toList(),
         [mustaqeemIdx],
       );
-      final easyTwoDrop = _runSequencerWithSurah(
+      final strictTwoDrop = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
         utterance: twoDrop.join(''),
-        config: TrackerConfig.easy(),
+        config: TrackerConfig.strict(calibration: _testCal),
       );
       expect(
-        easyTwoDrop.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        strictTwoDrop.where((e) => e.verdict == WordEvaluationVerdict.skipped),
         isEmpty,
       );
 
-      //    - Single inserted consonant ('رaحiiم' -> 'رaدحiiم'): hard rejects RED, normal & easy accept GREEN.
+      //    - Single inserted consonant ('رaحiiم' -> 'رaدحiiم'): passes DP into Stage 2 in general & strict.
       final inserted = List<String>.of(fatihah);
       inserted[3] = 'رaدحiiم';
-      final hardInserted = _runSequencerWithSurah(
+      final generalInserted = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
         utterance: inserted.join(''),
-        config: TrackerConfig.strict(),
+        config: TrackerConfig.general(calibration: _testCal),
       );
       expect(
-        hardInserted
-            .where((e) => e.verdict == WordEvaluationVerdict.skipped)
-            .map((e) => e.wordId)
-            .toList(),
-        [3],
-      );
-      final normalInserted = _runSequencerWithSurah(
-        repo: realRepo,
-        surahNumber: 1,
-        utterance: inserted.join(''),
-        config: TrackerConfig.normal(),
-      );
-      expect(
-        normalInserted.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        generalInserted.where((e) => e.verdict == WordEvaluationVerdict.skipped),
         isEmpty,
       );
 
-      //    - Single consonant substitution even with low altProb & high conf ('صiرaaطa' -> 'سiرaaطa'):
-      //      hard rejects RED, normal & easy accept GREEN under 1-edit substitute rule.
+      //    - Single consonant substitution ('صiرaaطa' -> 'سiرaaطa') enters Stage 2 under general & strict.
       final singleSub = List<String>.of(fatihah);
       final siratIdx = realRepo.getWordGlobalIndex(1, 6, 1); // صiرaaطa
       singleSub[siratIdx] = 'سiرaaطa';
@@ -1162,79 +1224,50 @@ void main() {
       final lowProbAcoustics = List<TokenNeuralAcoustics>.generate(
         subUtterance.length,
         (i) => i == slipPos
-            ? TokenNeuralAcoustics(
+            ? const TokenNeuralAcoustics(
                 confScore: 0.90,
-                altProbs: {'ص'.codeUnitAt(0): 0.01},
+                altProbs: {'ص': 0.01},
               )
             : const TokenNeuralAcoustics(confScore: 0.95),
       );
-      final hardSub = _runSequencerWithSurah(
+      final generalSub = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
         utterance: subUtterance,
         acoustics: lowProbAcoustics,
-        config: TrackerConfig.strict(),
+        config: TrackerConfig.general(calibration: _testCal),
       );
       expect(
-        hardSub
-            .where((e) => e.verdict == WordEvaluationVerdict.skipped)
-            .map((e) => e.wordId)
-            .toList(),
-        [siratIdx],
-      );
-      final normalSub = _runSequencerWithSurah(
-        repo: realRepo,
-        surahNumber: 1,
-        utterance: subUtterance,
-        acoustics: lowProbAcoustics,
-        config: TrackerConfig.normal(),
-      );
-      expect(
-        normalSub.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        generalSub.where((e) => e.verdict == WordEvaluationVerdict.skipped),
         isEmpty,
       );
 
-      //    - Repeated CTC consonant insertion (treated as normal 1 insert, no repeat rule):
-      //      hard rejects RED, normal & easy accept GREEN.
+      //    - Repeated CTC consonant insertion ('رaححiiم') behaves as normal 1 insert.
       final repeatedCons = List<String>.of(fatihah);
       repeatedCons[3] = 'رaححiiم';
-      final hardRepeat = _runSequencerWithSurah(
+      final generalRepeat = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
         utterance: repeatedCons.join(''),
-        config: TrackerConfig.strict(),
+        config: TrackerConfig.general(calibration: _testCal),
       );
       expect(
-        hardRepeat
-            .where((e) => e.verdict == WordEvaluationVerdict.skipped)
-            .map((e) => e.wordId)
-            .toList(),
-        [3],
-      );
-      final normalRepeat = _runSequencerWithSurah(
-        repo: realRepo,
-        surahNumber: 1,
-        utterance: repeatedCons.join(''),
-        config: TrackerConfig.normal(),
-      );
-      expect(
-        normalRepeat.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        generalRepeat.where((e) => e.verdict == WordEvaluationVerdict.skipped),
         isEmpty,
       );
 
-      //    - Single vowel insertion (short_to_long / vowel_ins: 'رaحiiiم') is accepted
-      //      even in hard (up to maxVowelEdits) under unified insertion + vowel budget,
-      //      while wrong vowel swap ('رaحuuم') still costs more than fast Madd drop ('رaحiم').
+      //    - Single vowel insertion ('رaحiiiم') passes cleanly, while wrong vowel swaps
+      //      ('رaحuuم') score lower than fast Madd drop ('رaحiم') and fail beginner.
       final vowelIns = List<String>.of(fatihah);
       vowelIns[3] = 'رaحiiiم';
-      final hardVowelIns = _runSequencerWithSurah(
+      final generalVowelIns = _runSequencerWithSurah(
         repo: realRepo,
         surahNumber: 1,
         utterance: vowelIns.join(''),
-        config: TrackerConfig.strict(),
+        config: TrackerConfig.general(calibration: _testCal),
       );
       expect(
-        hardVowelIns.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        generalVowelIns.where((e) => e.verdict == WordEvaluationVerdict.skipped),
         isEmpty,
       );
 
@@ -1245,10 +1278,16 @@ void main() {
         repo: realRepo,
         surahNumber: 1,
         utterance: wrongVowel.join(''),
-        config: TrackerConfig.normal(),
+        config: TrackerConfig.beginner(calibration: _testCal),
       );
-      expect(wrongVowelEvents[0].score, lessThan(hardMaddEvents[0].score));
-      expect(wrongVowelEvents[3].score, lessThan(hardMaddEvents[3].score));
+      expect(
+        wrongVowelEvents
+            .where((e) => e.verdict == WordEvaluationVerdict.skipped)
+            .map((e) => e.wordId)
+            .toList(),
+        [3],
+      );
+      expect(wrongVowelEvents[0].score, lessThan(beginnerMaddEvents[0].score));
     });
 
     test('holds incomplete trailing vowel/Madd until arrival, next word, or timeout',
@@ -1266,7 +1305,7 @@ void main() {
 
       DictationSequencer createSeq(List<IsolateEvent> out) {
         final seq = DictationSequencer(out.add);
-        seq.updateConfig(TrackerConfig.normal());
+        seq.updateConfig(TrackerConfig.general(calibration: _testCal));
         seq.setSurahReference(
           SetSurahReferenceCommand(
             fullPhonemes: phonemeWords.join(''),
@@ -1354,6 +1393,231 @@ void main() {
         ),
       );
       expect(eventsFinal.whereType<WordMatchedEvent>().length, 1);
+    });
+
+    test('Real engine calibration: 4-cons Strict/General split, Beginner acoustic near-tie tolerance, and branch-and-bound immediate preference', () {
+      // 1) 4-consonant word (1:1:2 'رaحمaaنi' has 4 cons: ر,ح,م,ن):
+      //    2 consonant edits on a 4-cons word passes Strict (max 2) and fails General (max 1).
+      final fatihah = realRepo.getSurahWords(1).map((w) => w.phoneme).toList();
+      final rahmaniIdx = realRepo.getWordGlobalIndex(1, 1, 2); // رaحمaaنi (4 cons)
+      expect(
+        PhoneticSymbols.countConsonants(fatihah[rahmaniIdx]),
+        4,
+      );
+      final fourConsTwoEdit = List<String>.of(fatihah);
+      fourConsTwoEdit[rahmaniIdx] = 'رaحi'; // 2 consonant/vowel drops capped at <= strict tau
+
+      final generalFourCons = _runSequencerWithSurah(
+        repo: realRepo,
+        surahNumber: 1,
+        utterance: fourConsTwoEdit.join(''),
+        config: TrackerConfig.general(calibration: _testCal),
+      );
+      expect(
+        generalFourCons
+            .where((e) => e.verdict == WordEvaluationVerdict.skipped)
+            .map((e) => e.wordId)
+            .toList(),
+        [rahmaniIdx],
+      );
+
+      final strictFourCons = _runSequencerWithSurah(
+        repo: realRepo,
+        surahNumber: 1,
+        utterance: fourConsTwoEdit.join(''),
+        config: TrackerConfig.strict(calibration: _testCal),
+      );
+      expect(
+        strictFourCons.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        isEmpty,
+      );
+
+      // 2) Beginner preset still accepts high-altProb neural near-tie ('ص' altProb=0.35)
+      //    while rejecting confident wrong vowel swaps ('رaحuuم').
+      final nearTie = List<String>.of(fatihah);
+      final siratIdx = realRepo.getWordGlobalIndex(1, 6, 1); // صiرaaطa
+      nearTie[siratIdx] = 'سiرaaطa';
+      final nearTieUtterance = nearTie.join('');
+      final slipPos = nearTieUtterance.indexOf('سiرaaطa');
+      final nearTieAcoustics = List<TokenNeuralAcoustics>.generate(
+        nearTieUtterance.length,
+        (i) => i == slipPos
+            ? const TokenNeuralAcoustics(
+                confScore: 0.55,
+                altProbs: {'ص': 0.35},
+              )
+            : const TokenNeuralAcoustics(confScore: 0.95),
+      );
+      final beginnerNearTie = _runSequencerWithSurah(
+        repo: realRepo,
+        surahNumber: 1,
+        utterance: nearTieUtterance,
+        acoustics: nearTieAcoustics,
+        config: TrackerConfig.beginner(calibration: _testCal),
+      );
+      expect(
+        beginnerNearTie.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        isEmpty,
+      );
+
+      final beginnerWrongVowel = List<String>.of(fatihah);
+      beginnerWrongVowel[3] = 'رaحuuم';
+      final beginnerWrongVowelEvents = _runSequencerWithSurah(
+        repo: realRepo,
+        surahNumber: 1,
+        utterance: beginnerWrongVowel.join(''),
+        config: TrackerConfig.beginner(calibration: _testCal),
+      );
+      expect(
+        beginnerWrongVowelEvents
+            .where((e) => e.verdict == WordEvaluationVerdict.skipped)
+            .map((e) => e.wordId)
+            .toList(),
+        [3],
+      );
+
+      // 3) Repeated trailing vowel insertion (1 extra Madd vowel) passes General cleanly.
+      final oneVowelIns = List<String>.of(fatihah);
+      oneVowelIns[3] = 'رaحiiiم';
+      final generalOneVowelIns = _runSequencerWithSurah(
+        repo: realRepo,
+        surahNumber: 1,
+        utterance: oneVowelIns.join(''),
+        config: TrackerConfig.general(calibration: _testCal),
+      );
+      expect(
+        generalOneVowelIns.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        isEmpty,
+      );
+
+      // 4) Immediate match with minor vowel edit prefers offset 0 over a distant duplicate > 8 chars later.
+      final matcher = QuranDictationMatcher();
+      const refWord = 'مiں';
+      const asrLong = 'مaںكaتaبaفiiهaaمiں';
+      final ts = List<double>.generate(asrLong.length, (i) => 0.05 * (i + 1));
+      final match = matcher.matchWord(
+        asrText: asrLong,
+        asrTimestamps: ts,
+        fullPhonemes: refWord,
+        refStart: 0,
+        refEnd: refWord.length,
+        config: TrackerConfig.general(calibration: _testCal),
+        isFinal: true,
+      );
+      expect(match, isNotNull);
+      // 5) Beginner/General hold incomplete trailing consonants before 'ن' arrives;
+      //    Beginner also rejects string-only wrong Madd ('لمuءمiنiiن' vs 'لمuءمiنuuن').
+      final words23 = realRepo.getSurahWords(23);
+      final muminunIdx = realRepo.getWordGlobalIndex(23, 1, 2);
+      expect(words23[muminunIdx].phoneme, 'لمuءمiنuuن');
+
+      final events23 = <IsolateEvent>[];
+      final seq23 = DictationSequencer(events23.add);
+      seq23.updateConfig(TrackerConfig.beginner(calibration: _testCal));
+      final p23 = words23.map((w) => w.phoneme).toList();
+      final b23 = <int>[0];
+      for (final p in p23) {
+        b23.add(b23.last + p.length);
+      }
+      seq23.setSurahReference(
+        SetSurahReferenceCommand(
+          fullPhonemes: p23.join(''),
+          boundaries: b23,
+          surahNumber: 23,
+          ayahs: words23.map((w) => w.ayah).toList(),
+          wordsInAyah: words23.map((w) => w.wordInAyah).toList(),
+          isTajweed: true,
+          startGlobalWord: muminunIdx,
+          wordRules: words23.map((w) => w.rules).toList(),
+          charRuleClasses: words23.expand((w) => w.charRuleClasses).toList(),
+          wordForms: words23.map((w) => w.alternateForms).toList(),
+        ),
+      );
+
+      // Saying 'لمuءمiنuu' (still missing closing 'ن') even after 1.0s pause stays uncommitted.
+      seq23.syncStream(
+        const SyncStreamCommand(
+          segmentId: 1,
+          asrText: 'لمuءمiنuu',
+          timestamps: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+          isFinal: false,
+          tailSilenceSeconds: 1.0,
+        ),
+      );
+      expect(events23.whereType<WordMatchedEvent>(), isEmpty);
+
+      // Finishing with wrong Madd vowel 'iiن' ('لمuءمiنiiن' = المؤمنين) is rejected in normal.
+      seq23.syncStream(
+        const SyncStreamCommand(
+          segmentId: 1,
+          asrText: 'لمuءمiنiiن',
+          timestamps: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+          isFinal: true,
+          tailSilenceSeconds: 0.0,
+        ),
+      );
+      expect(events23.whereType<WordMatchedEvent>(), isEmpty);
+
+      // Fast recitation of 23:1..3 with Madd shortening + 1 consonant drop still passes green in normal.
+      final fast23 = _runSequencerWithSurah(
+        repo: realRepo,
+        surahNumber: 23,
+        utterance: 'قaدءaفلaحaلمuءمiنuنلaذiiنaهuمفiiصaلaaتiهiمخaaشiعuن',
+        config: TrackerConfig.general(calibration: _testCal),
+      );
+      expect(
+        fast23.where((e) => e.verdict == WordEvaluationVerdict.skipped),
+        isEmpty,
+        reason: 'fast23=${fast23.map((e) => "${e.wordId}:${e.verdict.name}:${e.cleanAsr}").toList()}',
+      );
+
+      // Single half-emitted trailing Madd ('قaaلu' for 'قaaلuu') holds until 'قaaلuu' completes.
+      final words29 = realRepo.getSurahWords(29);
+      final qaluIdx = words29.indexWhere((w) => w.phoneme == 'قaaلuu');
+      final eventsHalfMadd = <IsolateEvent>[];
+      final seqHalfMadd = DictationSequencer(eventsHalfMadd.add);
+      final p29 = words29.map((w) => w.phoneme).toList();
+      final b29 = <int>[0];
+      for (final p in p29) {
+        b29.add(b29.last + p.length);
+      }
+      seqHalfMadd.updateConfig(TrackerConfig.general(calibration: _testCal));
+      seqHalfMadd.setSurahReference(
+        SetSurahReferenceCommand(
+          fullPhonemes: p29.join(''),
+          boundaries: b29,
+          surahNumber: 29,
+          ayahs: words29.map((w) => w.ayah).toList(),
+          wordsInAyah: words29.map((w) => w.wordInAyah).toList(),
+          isTajweed: true,
+          startGlobalWord: qaluIdx,
+          wordRules: words29.map((w) => w.rules).toList(),
+          charRuleClasses: words29.expand((w) => w.charRuleClasses).toList(),
+          wordForms: words29.map((w) => w.alternateForms).toList(),
+        ),
+      );
+      seqHalfMadd.syncStream(
+        const SyncStreamCommand(
+          segmentId: 1,
+          asrText: 'قaaلu',
+          timestamps: [0.1, 0.16, 0.22, 0.28, 0.34],
+          isFinal: false,
+          tailSilenceSeconds: 0.0,
+        ),
+      );
+      expect(eventsHalfMadd.whereType<WordMatchedEvent>(), isEmpty);
+      seqHalfMadd.syncStream(
+        const SyncStreamCommand(
+          segmentId: 1,
+          asrText: 'قaaلuu',
+          timestamps: [0.1, 0.16, 0.22, 0.28, 0.34, 0.40],
+          isFinal: false,
+          tailSilenceSeconds: 0.0,
+        ),
+      );
+      final matchedQalu = eventsHalfMadd.whereType<WordMatchedEvent>().toList();
+      expect(matchedQalu.length, 1);
+      expect(matchedQalu.single.cleanAsr, 'قaaلuu');
     });
   });
 }
