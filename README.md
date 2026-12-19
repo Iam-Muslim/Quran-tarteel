@@ -158,9 +158,9 @@ Pick the preset that matches your users and grading goal (always pass `calibrati
 
 | Preset | Factory | Best For | Behavior |
 | :--- | :--- | :--- | :--- |
-| `beginner` (easy) | `TrackerConfig.beginner(...)` | **Very fast recitation** and **weaker or non-native accents** | Widest edit tolerance (`maxConsonantEdits: 4`, `maxVowelEdits: 14`, no word-length cap) and Stage-2 CTC rejection disabled to avoid false reds. |
-| `general` (normal — default) | `TrackerConfig.general(...)` | **Normal, everyday recitation** | Balanced tolerance (`maxConsonantEdits: 3`, `maxVowelEdits: 10`) with Stage-2 CTC verification (`word.presets.strict.tau`) to avoid false reds while filtering high-confidence wrong words. |
-| `strict` | `TrackerConfig.strict(...)` | **Professional or slow recitation**, or **strict word-by-word grading** | Requires exact consonants (`maxConsonantEdits: 0`), tight vowel tolerance (`maxVowelEdits: 2`), disallows trailing consonant deletion, and applies Stage-2 Bayes-tie (`0.0` nats) verification. |
+| `beginner` (easy) | `TrackerConfig.beginner(...)` | **Very fast recitation** and **weaker or non-native accents** | Widest edit tolerance (`maxConsonantEdits: 4`, `maxVowelEdits: 14`, no word-length cap) to avoid false reds. |
+| `general` (normal — default) | `TrackerConfig.general(...)` | **Normal, everyday recitation** | Balanced tolerance (`maxConsonantEdits: 3`, `maxVowelEdits: 10`) with word-length consonant cap. |
+| `strict` | `TrackerConfig.strict(...)` | **Professional or slow recitation**, or **strict word-by-word grading** | Requires exact consonants (`maxConsonantEdits: 0`), tight vowel tolerance (`maxVowelEdits: 2`), and disallows trailing consonant deletion. |
 
 > **Tip:** `MatchingStrictness` (`strict`, `general`, `beginner`) controls **word matching tolerance**. `RecitationSpeed` (`slow`, `normal`, `fast`) is separate and only adjusts **Tajweed harakat duration thresholds** (e.g., Madd/Ghunnah timing).
 

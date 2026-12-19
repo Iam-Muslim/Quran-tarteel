@@ -10,8 +10,7 @@ import 'src/dictation/worker.dart';
 import 'src/reference/quran_repository.dart';
 import 'src/reference/words_phonemes_loader.dart';
 
-export 'src/calibration.dart'
-    show CalibrationProfile, SiteErrorClass, SiteCalibration;
+export 'src/calibration.dart' show CalibrationProfile;
 export 'src/config.dart'
     show
         RecitationSpeed,
@@ -29,7 +28,6 @@ export 'src/core_types.dart'
         QuranCoordinate,
         PhoneticSymbols,
         TokenNeuralAcoustics,
-        AcousticHeadWindow,
         TranscriptionResult;
 export 'src/dictation/worker.dart'
     show WordEvaluationVerdict, WordMatchedEvent, AutoReanchorEvent;
@@ -328,8 +326,7 @@ class QuranScorer {
     final int maxCount = min(result.tokens.length, result.timestamps.length);
     if (maxCount == 0) return;
 
-    final AcousticHeadWindow? rawHeadWindow = result.headWindow;
-    final bool needTimingArrays = _isTajweed || rawHeadWindow != null;
+    final bool needTimingArrays = _isTajweed;
 
     final StringBuffer textBuf = StringBuffer();
     final List<double> timestamps = [];
@@ -392,24 +389,6 @@ class QuranScorer {
         ? null
         : (baseOffset > 0 ? tokenIndices.sublist(baseOffset) : tokenIndices);
 
-    AcousticHeadWindow? sendHeadWindow;
-    if (rawHeadWindow != null &&
-        rawHeadWindow.frameMs > 0 &&
-        sendTokenIndices != null &&
-        sendTokenIndices.isNotEmpty &&
-        sendTokenStarts != null) {
-      final int firstTok = sendTokenIndices.first;
-      int trimFrame = rawHeadWindow.firstFrame;
-      if (firstTok >= 0 && firstTok < sendTokenStarts.length) {
-        final int startFrame =
-            ((sendTokenStarts[firstTok] * 1000.0) ~/ rawHeadWindow.frameMs) - 2;
-        if (startFrame > trimFrame) trimFrame = startFrame;
-      }
-      sendHeadWindow = rawHeadWindow.sliceFromGlobalFrame(trimFrame);
-    } else {
-      sendHeadWindow = rawHeadWindow;
-    }
-
     _pendingNewSegment = false;
     _isolate.syncStream(
       sendText,
@@ -424,7 +403,6 @@ class QuranScorer {
       baseOffset,
       _currentSegmentId,
       tailSilenceSeconds,
-      sendHeadWindow,
     );
   }
 

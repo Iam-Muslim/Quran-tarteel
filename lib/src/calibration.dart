@@ -3,102 +3,12 @@
 
 import 'dart:convert';
 
-import 'config.dart';
-
-/// Error site categories calibrated in `calibration.json` (`contexts.<ctx>.sites`).
-enum SiteErrorClass {
-  vowelSub('vowel_sub'),
-  shortToLong('short_to_long'),
-  longToShort('long_to_short'),
-  vowelDel('vowel_del'),
-  vowelIns('vowel_ins'),
-  consSub('cons_sub'),
-  consDel('cons_del'),
-  insertion('insertion');
-
-  final String jsonKey;
-  const SiteErrorClass(this.jsonKey);
-}
-
-/// Calibrated LLR thresholds in nats for a single site error class across presets.
-class SiteCalibration {
-  final bool enabled;
-  final double? strict;
-  final double? balanced;
-  final double? sensitive;
-  final double? verySensitive;
-
-  const SiteCalibration({
-    required this.enabled,
-    this.strict,
-    this.balanced,
-    this.sensitive,
-    this.verySensitive,
-  });
-
-  double? thresholdForPreset(String preset) => switch (preset) {
-        'strict' => strict,
-        'balanced' => balanced,
-        'sensitive' => sensitive,
-        'very_sensitive' => verySensitive,
-        _ => null,
-      };
-
-  static SiteCalibration? fromJson(Object? raw) {
-    if (raw is! Map) return null;
-    final status = raw['status'] as String?;
-    final bool enabled = status == null || status != 'off';
-    final thresh = raw['thresholds'];
-    double? readNum(String k) {
-      if (thresh is! Map) return null;
-      final v = thresh[k];
-      return v is num ? v.toDouble() : null;
-    }
-
-    return SiteCalibration(
-      enabled: enabled,
-      strict: readNum('strict'),
-      balanced: readNum('balanced'),
-      sensitive: readNum('sensitive'),
-      verySensitive: readNum('very_sensitive'),
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SiteCalibration &&
-          enabled == other.enabled &&
-          strict == other.strict &&
-          balanced == other.balanced &&
-          sensitive == other.sensitive &&
-          verySensitive == other.verySensitive;
-
-  @override
-  int get hashCode =>
-      Object.hash(enabled, strict, balanced, sensitive, verySensitive);
-}
-
 /// Typed, Isolate-sendable calibration profile for one streaming context in `calibration.json`.
 class CalibrationProfile {
   final String? modelId;
   final String contextId;
   final int? chunkMs;
   final String defaultPreset;
-
-  // Dual-head fusion (`log_probs` + `inter1_log_probs`)
-  final List<String> fusionHeads;
-  final double defaultFusionWeight;
-  final Map<String, double> fusionWeightsByClass;
-  final double clipMin;
-  final double clipMax;
-
-  // Word-level calibrated thresholds (`score >= tau`)
-  final bool wordValidated;
-  final Map<String, double> wordPresetTaus;
-
-  // Site-level calibrated thresholds (`LLR > threshold`)
-  final Map<SiteErrorClass, SiteCalibration> sites;
 
   // Qalqalah threshold
   final double? qalqalahTau;
@@ -109,14 +19,6 @@ class CalibrationProfile {
     required this.contextId,
     this.chunkMs,
     this.defaultPreset = 'balanced',
-    this.fusionHeads = const ['log_probs', 'inter1_log_probs'],
-    this.defaultFusionWeight = 0.8,
-    this.fusionWeightsByClass = const {'cons_sub': 0.5, 'cons_del': 0.5},
-    this.clipMin = -30.0,
-    this.clipMax = 30.0,
-    this.wordValidated = true,
-    this.wordPresetTaus = const {},
-    this.sites = const {},
     this.qalqalahTau,
     this.qalqalahPresetTau = const {},
   });
@@ -138,14 +40,6 @@ class CalibrationProfile {
   /// from two model streaming chunks (`2 * chunkMs` in seconds).
   double? get derivedTrailingWaitSeconds =>
       (chunkMs != null && chunkMs! > 0) ? (chunkMs! * 2) / 1000.0 : null;
-
-  double fusionWeightForClass(String cls) =>
-      fusionWeightsByClass[cls] ?? defaultFusionWeight;
-
-  /// Returns the calibrated `word.presets.<preset>.tau` for [strictness]
-  /// (`strict` / `general` / `beginner`).
-  double? wordTauForStrictness(MatchingStrictness strictness) =>
-      wordPresetTaus[strictness.name];
 
   double? resolvedQalqalahTau([String? preset]) {
     final String key = preset ?? defaultPreset;
@@ -196,73 +90,7 @@ class CalibrationProfile {
     final String defaultPreset =
         (root['default_preset'] as String?) ?? 'balanced';
     final String? modelId = root['model_id'] as String?;
-
-    // Fusion
-    List<String> fusionHeads = const ['log_probs', 'inter1_log_probs'];
-    double defaultFusionA = 0.8;
-    final Map<String, double> fusionA = {};
-    double clipMin = -30.0;
-    double clipMax = 30.0;
-    final rawFusion = ctxMap['fusion'];
-    if (rawFusion is Map) {
-      final h = rawFusion['heads'];
-      if (h is List) {
-        final parsedHeads = h.whereType<String>().toList();
-        if (parsedHeads.isNotEmpty) fusionHeads = List.unmodifiable(parsedHeads);
-      }
-      final rawA = rawFusion['a'];
-      if (rawA is Map) {
-        for (final e in rawA.entries) {
-          if (e.key is String && e.value is num) {
-            final v = (e.value as num).toDouble();
-            if (e.key == 'default') {
-              defaultFusionA = v;
-            } else {
-              fusionA[e.key as String] = v;
-            }
-          }
-        }
-      }
-      final rawClip = rawFusion['clip'];
-      if (rawClip is List && rawClip.length >= 2) {
-        final c0 = rawClip[0];
-        final c1 = rawClip[1];
-        if (c0 is num && c1 is num && c0 < c1) {
-          clipMin = c0.toDouble();
-          clipMax = c1.toDouble();
-        }
-      }
-    }
-
-    // Word presets
-    bool wordValidated = true;
-    final Map<String, double> wordPresetTaus = {};
-    final rawWord = ctxMap['word'];
-    if (rawWord is Map) {
-      final status = rawWord['status'] as String?;
-      wordValidated = status == null || status != 'off';
-      final rawPresets = rawWord['presets'];
-      if (rawPresets is Map) {
-        for (final e in rawPresets.entries) {
-          if (e.key is String && e.value is Map) {
-            final tau = (e.value as Map)['tau'];
-            if (tau is num) {
-              wordPresetTaus[e.key as String] = tau.toDouble();
-            }
-          }
-        }
-      }
-    }
-
-    // Sites
-    final Map<SiteErrorClass, SiteCalibration> sites = {};
     final rawSites = ctxMap['sites'];
-    if (rawSites is Map) {
-      for (final cls in SiteErrorClass.values) {
-        final parsed = SiteCalibration.fromJson(rawSites[cls.jsonKey]);
-        if (parsed != null) sites[cls] = parsed;
-      }
-    }
 
     // Qalqalah
     final qalParsed = _parseBinaryTauBlock(
@@ -279,14 +107,6 @@ class CalibrationProfile {
           ? rawChunkMs
           : parseChunkMs(chosenCtx),
       defaultPreset: defaultPreset,
-      fusionHeads: fusionHeads,
-      defaultFusionWeight: defaultFusionA,
-      fusionWeightsByClass: Map.unmodifiable(fusionA),
-      clipMin: clipMin,
-      clipMax: clipMax,
-      wordValidated: wordValidated,
-      wordPresetTaus: Map.unmodifiable(wordPresetTaus),
-      sites: Map.unmodifiable(sites),
       qalqalahTau: qalParsed.tau,
       qalqalahPresetTau: qalParsed.presetTau,
     );
@@ -324,15 +144,7 @@ class CalibrationProfile {
           contextId == other.contextId &&
           chunkMs == other.chunkMs &&
           defaultPreset == other.defaultPreset &&
-          defaultFusionWeight == other.defaultFusionWeight &&
-          clipMin == other.clipMin &&
-          clipMax == other.clipMax &&
-          wordValidated == other.wordValidated &&
           qalqalahTau == other.qalqalahTau &&
-          _listEq(fusionHeads, other.fusionHeads) &&
-          _mapEq(fusionWeightsByClass, other.fusionWeightsByClass) &&
-          _mapEq(wordPresetTaus, other.wordPresetTaus) &&
-          _mapEq(sites, other.sites) &&
           _mapEq(qalqalahPresetTau, other.qalqalahPresetTau);
 
   @override
@@ -341,23 +153,11 @@ class CalibrationProfile {
         contextId,
         chunkMs,
         defaultPreset,
-        defaultFusionWeight,
-        clipMin,
-        clipMax,
-        wordValidated,
         qalqalahTau,
-        Object.hashAll(fusionHeads),
-        Object.hashAllUnordered(wordPresetTaus.entries.map((e) => Object.hash(e.key, e.value))),
-        Object.hashAllUnordered(sites.entries.map((e) => Object.hash(e.key, e.value))),
+        Object.hashAllUnordered(
+          qalqalahPresetTau.entries.map((e) => Object.hash(e.key, e.value)),
+        ),
       );
-
-  static bool _listEq<T>(List<T> a, List<T> b) {
-    if (a.length != b.length) return false;
-    for (int i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
 
   static bool _mapEq<K, V>(Map<K, V> a, Map<K, V> b) {
     if (a.length != b.length) return false;

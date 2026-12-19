@@ -134,24 +134,22 @@ class TajweedConfig {
       );
 }
 
-/// Author-calibrated matching presets from `calibration.json -> word.presets`.
+/// Matching presets aligned with `MatchingStrictness`.
 ///
 /// Choose the preset that fits your reciter and grading goal:
 /// - [beginner] (easy): Best for **very fast recitation** and **weaker or
-///   non-native accents**. Widest Stage-1 edit tolerance and Stage-2 CTC
-///   rejection disabled for zero acoustic false reds.
+///   non-native accents**. Widest edit tolerance.
 /// - [general] (normal — default): Best for **normal, everyday recitation**.
-///   Balanced Stage-1 tolerance with Stage-2 CTC verification against
-///   `word.presets.strict.tau`.
+///   Balanced edit tolerance.
 /// - [strict]: Best for **professional or slow recitation**, or when **grading
 ///   each word strictly**. Exact consonants required (`maxConsonantEdits: 0`),
-///   tight vowel tolerance, and Stage-2 Bayes-tie (`0.0` nat) verification.
+///   tight vowel tolerance, and no trailing consonant deletion.
 ///
 /// Note: Keep [MatchingStrictness] separate from [RecitationSpeed] (`slow`,
 /// `normal`, `fast`), which controls Tajweed harakat duration thresholds.
 enum MatchingStrictness {
   /// `strict`: for professional or slow recitation, or strict word-by-word grading.
-  /// Requires exact consonants with minimal vowel tolerance and Stage-2 Bayes-tie verification.
+  /// Requires exact consonants with minimal vowel tolerance.
   strict,
 
   /// `general`: default balanced preset for normal, everyday recitation.
@@ -190,25 +188,15 @@ class MatchingPolicy {
 
   bool get isExactMatch => maxConsonantEdits == 0 && maxVowelEdits == 0;
 
-  /// Builds Stage-1 DP candidate policy aligned to the three presets:
+  /// Builds the DP matching policy aligned to the three presets:
   /// - `strict`: professional/slow recitation or strict word grading (exact
-  ///   consonants + tight vowel cap + Stage-2 Bayes tie `0.0` nats).
-  /// - `general`: normal everyday recitation (balanced edits + Stage-2
-  ///   `word.presets.strict.tau`).
-  /// - `beginner`: very fast recitation or weaker accents (widest Stage-1 caps,
-  ///   Stage-2 rejection disabled).
+  ///   consonants + tight vowel cap).
+  /// - `general`: normal everyday recitation (balanced edits).
+  /// - `beginner`: very fast recitation or weaker accents (widest edit caps).
   factory MatchingPolicy.fromCalibration(
     CalibrationProfile profile, {
     MatchingStrictness strictness = MatchingStrictness.general,
   }) {
-    final double? wordTau = profile.wordTauForStrictness(strictness);
-    if (wordTau == null || wordTau <= 0) {
-      throw QuranTarteelException(
-        QuranTarteelErrorCode.missingCalibrationThreshold,
-        'Missing positive word.presets.${strictness.name}.tau in CalibrationProfile',
-      );
-    }
-
     const double l2s = 0.70;
     const double vEdit = 1.35;
     const double vSub = 2.05;
@@ -386,7 +374,7 @@ class TrackerConfig {
   }
 
   /// Strict preset for **professional or slow recitation**, or when **grading
-  /// each word strictly** (exact consonants, tight vowel cap, Stage-2 Bayes-tie check).
+  /// each word strictly** (exact consonants, tight vowel cap).
   factory TrackerConfig.strict({
     RecitationSpeed speed = RecitationSpeed.normal,
     MatchingPolicy? policy,
@@ -433,7 +421,7 @@ class TrackerConfig {
       );
 
   /// Forgiving (easy) preset for **very fast recitation** and **weaker or
-  /// non-native accents** (widest edit caps, Stage-2 rejection disabled).
+  /// non-native accents** (widest edit caps).
   factory TrackerConfig.beginner({
     RecitationSpeed speed = RecitationSpeed.normal,
     MatchingPolicy? policy,

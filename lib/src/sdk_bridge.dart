@@ -3,7 +3,6 @@
 
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
@@ -23,11 +22,10 @@ class TajweedTakeDecoder {
   static const int defaultTopK = 8;
   static const double defaultMinKeepProb = 0.005;
 
-  /// Active heads: `log_probs` + `inter1_log_probs` (word matching & fused CTC LLR),
+  /// Active heads: `log_probs` (word matching & token decoding),
   /// `attr_qalqalah` (Tajweed Qalqalah), and `conf` (per-token confidence).
   static const List<String> activeHeads = <String>[
     'log_probs',
-    'inter1_log_probs',
     'attr_qalqalah',
     'conf',
   ];
@@ -35,7 +33,6 @@ class TajweedTakeDecoder {
   /// Minimal heads for word tracking without Tajweed attribute heads.
   static const List<String> wordOnlyHeads = <String>[
     'log_probs',
-    'inter1_log_probs',
     'conf',
   ];
 
@@ -44,8 +41,6 @@ class TajweedTakeDecoder {
   final double minKeepProb;
 
   final List<double> _qalqalahFrameProbs = [];
-  final List<double> _logProbs = [];
-  final List<double> _inter1LogProbs = [];
   final List<({String name, int firstMs, int lastMs, Map<String, double> probs})>
       _altProbs = [];
   int? _qalqalahFrameMs;
@@ -190,8 +185,6 @@ class TajweedTakeDecoder {
   /// Clears per-take frame caches (e.g. before a new take or backend reset).
   void resetTake() {
     _qalqalahFrameProbs.clear();
-    _logProbs.clear();
-    _inter1LogProbs.clear();
     _altProbs.clear();
     _qalqalahFrameMs = null;
     _lastChunkFirstFrame = -1;
@@ -205,8 +198,6 @@ class TajweedTakeDecoder {
     if (chunk.firstFrame <= _lastChunkFirstFrame) {
       if (chunk.firstFrame == 0) {
         _qalqalahFrameProbs.clear();
-        _logProbs.clear();
-        _inter1LogProbs.clear();
         _altProbs.clear();
       } else {
         final logProbsHead = chunk.heads['log_probs'];
@@ -219,13 +210,6 @@ class TajweedTakeDecoder {
               _qalqalahFrameProbs.removeRange(
                   trimQal, _qalqalahFrameProbs.length);
             }
-          }
-          final int trimBaseElems = chunk.firstFrame * vocab.count;
-          if (_logProbs.length > trimBaseElems) {
-            _logProbs.removeRange(trimBaseElems, _logProbs.length);
-          }
-          if (_inter1LogProbs.length > trimBaseElems) {
-            _inter1LogProbs.removeRange(trimBaseElems, _inter1LogProbs.length);
           }
         }
         final int keepTokens = chunk.decoded.tokens
@@ -245,7 +229,6 @@ class TajweedTakeDecoder {
       endMs: chunk.endMs,
       firstFrame: chunk.firstFrame,
       streamEpoch: streamEpoch,
-      capHeadWindow: true,
     );
   }
 
@@ -269,7 +252,6 @@ class TajweedTakeDecoder {
       endMs: decoded.frames.length * logProbsHead.frameMs,
       firstFrame: 0,
       streamEpoch: streamEpoch,
-      capHeadWindow: false,
     );
   }
 
@@ -280,7 +262,6 @@ class TajweedTakeDecoder {
     required int endMs,
     required int firstFrame,
     required int streamEpoch,
-    required bool capHeadWindow,
   }) {
     final TajweedHead? logProbsHead = heads['log_probs'];
     if (logProbsHead == null || logProbsHead.frameMs <= 0) {
@@ -320,25 +301,6 @@ class TajweedTakeDecoder {
       if (_qalqalahFrameProbs.length > needed) {
         _qalqalahFrameProbs.removeRange(needed, _qalqalahFrameProbs.length);
       }
-    }
-
-    _appendCtcMatrixHead(
-      head: logProbsHead,
-      dst: _logProbs,
-      firstFrame: firstFrame,
-      baseFrameMs: baseFrameMs,
-      mergeWordBarToBlank: false,
-    );
-
-    final TajweedHead? inter1Head = heads['inter1_log_probs'];
-    if (inter1Head != null) {
-      _appendCtcMatrixHead(
-        head: inter1Head,
-        dst: _inter1LogProbs,
-        firstFrame: firstFrame,
-        baseFrameMs: baseFrameMs,
-        mergeWordBarToBlank: true,
-      );
     }
 
     final int count = decoded.tokens.length;
@@ -424,17 +386,6 @@ class TajweedTakeDecoder {
       _altProbs.removeRange(count, _altProbs.length);
     }
 
-    final int vocabCount = vocab.count;
-    final int baseFrames = vocabCount > 0 ? _logProbs.length ~/ vocabCount : 0;
-    final AcousticHeadWindow? headWindow = baseFrames > 0
-        ? _buildHeadWindow(
-            baseFrames: baseFrames,
-            baseFrameMs: baseFrameMs,
-            vocabCount: vocabCount,
-            capHeadWindow: capHeadWindow,
-          )
-        : null;
-
     return TranscriptionResult(
       text: tokenStrings.join(''),
       isFinal: decoded.isFinal,
@@ -443,103 +394,9 @@ class TajweedTakeDecoder {
       timestamps: timestamps,
       durations: tokenDurations,
       neuralAcoustics: tokenAcoustics,
-      headWindow: headWindow,
       streamEpoch: streamEpoch,
       audioElapsedSeconds: endMs / 1000.0,
     );
-  }
-
-  AcousticHeadWindow _buildHeadWindow({
-    required int baseFrames,
-    required int baseFrameMs,
-    required int vocabCount,
-    required bool capHeadWindow,
-  }) {
-    const int maxStreamingWindowMs = 20000;
-    final int maxFrames = max(1, maxStreamingWindowMs ~/ baseFrameMs);
-    final int winFirstFrame =
-        (capHeadWindow && baseFrames > maxFrames) ? baseFrames - maxFrames : 0;
-    final int winFrameCount = baseFrames - winFirstFrame;
-    final int startElem = winFirstFrame * vocabCount;
-    final int elemCount = winFrameCount * vocabCount;
-
-    final Float32List logSlice = Float32List(elemCount);
-    for (int i = 0; i < elemCount; i++) {
-      logSlice[i] = _logProbs[startElem + i];
-    }
-
-    Float32List? inter1Slice;
-    if (_inter1LogProbs.length == _logProbs.length) {
-      inter1Slice = Float32List(elemCount);
-      for (int i = 0; i < elemCount; i++) {
-        inter1Slice[i] = _inter1LogProbs[startElem + i];
-      }
-    }
-
-    return AcousticHeadWindow(
-      frameMs: baseFrameMs,
-      firstFrame: winFirstFrame,
-      frameCount: winFrameCount,
-      vocabCount: vocabCount,
-      blankId: vocab.blank,
-      wordBarId: vocab.wordBar,
-      vocabNames: vocab.names,
-      logProbs: logSlice,
-      inter1LogProbs: inter1Slice,
-    );
-  }
-
-  void _appendCtcMatrixHead({
-    required TajweedHead head,
-    required List<double> dst,
-    required int firstFrame,
-    required int baseFrameMs,
-    required bool mergeWordBarToBlank,
-  }) {
-    if (head.frames <= 0 || head.frameMs <= 0) return;
-    final int classes = head.classes;
-    final int vocabCount = vocab.count;
-    if (classes < vocabCount || vocabCount <= 0) return;
-
-    final int chunkOffsetFrames = (firstFrame * baseFrameMs) ~/ head.frameMs;
-    final int needed = (chunkOffsetFrames + head.frames) * vocabCount;
-    while (dst.length < needed) {
-      dst.add(double.negativeInfinity);
-    }
-
-    final int? wordBarId = vocab.wordBar;
-    final int blankId = vocab.blank;
-    final vals = head.values;
-    for (int f = 0; f < head.frames; f++) {
-      final int srcBase = f * classes;
-      final int dstBase = (chunkOffsetFrames + f) * vocabCount;
-      for (int c = 0; c < vocabCount; c++) {
-        dst[dstBase + c] = vals[srcBase + c];
-      }
-      if (mergeWordBarToBlank &&
-          wordBarId != null &&
-          wordBarId >= 0 &&
-          wordBarId < vocabCount &&
-          blankId >= 0 &&
-          blankId < vocabCount) {
-        final double b = dst[dstBase + blankId];
-        final double bar = dst[dstBase + wordBarId];
-        dst[dstBase + blankId] = _logAddExp(b, bar);
-        dst[dstBase + wordBarId] = double.negativeInfinity;
-      }
-    }
-    if (dst.length > needed) {
-      dst.removeRange(needed, dst.length);
-    }
-  }
-
-  static double _logAddExp(double a, double b) {
-    if (a.isNegative && a.isInfinite) return b;
-    if (b.isNegative && b.isInfinite) return a;
-    if (a >= b) {
-      return a + log(1.0 + exp(b - a));
-    }
-    return b + log(1.0 + exp(a - b));
   }
 
   /// Formats [TajweedDecoded.tokens] into continuous phonetic text without spaces,

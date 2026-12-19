@@ -1,8 +1,6 @@
 // lib/src/core_types.dart
 // Typed domain codes, compact 32-bit coordinates, phonetic predicates, and acoustic frames.
 
-import 'dart:typed_data';
-
 enum QuranTarteelLogLevel {
   debug,
   info,
@@ -186,78 +184,6 @@ class TokenNeuralAcoustics {
   double probOf(String token) => altProbs[token] ?? 0.0;
 }
 
-/// Sliding acoustic head slice carried alongside [TranscriptionResult] for
-/// calibrated fused-CTC LLR verification (`log_probs` + `inter1_log_probs`).
-class AcousticHeadWindow {
-  final int frameMs;
-  final int firstFrame;
-  final int frameCount;
-  final int vocabCount;
-  final int blankId;
-  final int? wordBarId;
-  final List<String> vocabNames;
-  final Float32List logProbs;
-  final Float32List? inter1LogProbs;
-
-  const AcousticHeadWindow({
-    required this.frameMs,
-    required this.firstFrame,
-    required this.frameCount,
-    required this.vocabCount,
-    required this.blankId,
-    required this.wordBarId,
-    required this.vocabNames,
-    required this.logProbs,
-    this.inter1LogProbs,
-  });
-
-  /// Returns a sliced window beginning at global base frame [startGlobalFrame].
-  AcousticHeadWindow sliceFromGlobalFrame(int startGlobalFrame) {
-    if (startGlobalFrame <= firstFrame || frameCount == 0 || vocabCount <= 0) {
-      return this;
-    }
-    final int skip = startGlobalFrame - firstFrame;
-    if (skip >= frameCount) {
-      return AcousticHeadWindow(
-        frameMs: frameMs,
-        firstFrame: firstFrame + frameCount,
-        frameCount: 0,
-        vocabCount: vocabCount,
-        blankId: blankId,
-        wordBarId: wordBarId,
-        vocabNames: vocabNames,
-        logProbs: Float32List(0),
-      );
-    }
-
-    final int elemStart = skip * vocabCount;
-    final int keepFrames = frameCount - skip;
-    final Float32List subLog =
-        Float32List.sublistView(logProbs, elemStart, frameCount * vocabCount);
-    final Float32List? subInter1 =
-        (inter1LogProbs != null &&
-                inter1LogProbs!.length >= frameCount * vocabCount)
-            ? Float32List.sublistView(
-                inter1LogProbs!,
-                elemStart,
-                frameCount * vocabCount,
-              )
-            : null;
-
-    return AcousticHeadWindow(
-      frameMs: frameMs,
-      firstFrame: startGlobalFrame,
-      frameCount: keepFrames,
-      vocabCount: vocabCount,
-      blankId: blankId,
-      wordBarId: wordBarId,
-      vocabNames: vocabNames,
-      logProbs: subLog,
-      inter1LogProbs: subInter1,
-    );
-  }
-}
-
 /// Unified decoded acoustic payload consumed by [QuranScorer] or standalone ASR consumers.
 class TranscriptionResult {
   final String text;
@@ -267,7 +193,6 @@ class TranscriptionResult {
   final List<double> timestamps;
   final List<double> durations;
   final List<TokenNeuralAcoustics> neuralAcoustics;
-  final AcousticHeadWindow? headWindow;
   final int streamEpoch;
   final double? audioElapsedSeconds;
 
@@ -279,7 +204,6 @@ class TranscriptionResult {
     this.timestamps = const [],
     this.durations = const [],
     this.neuralAcoustics = const [],
-    this.headWindow,
     this.streamEpoch = 0,
     this.audioElapsedSeconds,
   });

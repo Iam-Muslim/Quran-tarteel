@@ -1201,7 +1201,7 @@ void main() {
         isEmpty,
       );
 
-      //    - Single inserted consonant ('رaحiiم' -> 'رaدحiiم'): passes DP into Stage 2 in general & strict.
+      //    - Single inserted consonant ('رaحiiم' -> 'رaدحiiم'): passes DP in general.
       final inserted = List<String>.of(fatihah);
       inserted[3] = 'رaدحiiم';
       final generalInserted = _runSequencerWithSurah(
@@ -1215,7 +1215,7 @@ void main() {
         isEmpty,
       );
 
-      //    - Single consonant substitution ('صiرaaطa' -> 'سiرaaطa') enters Stage 2 under general & strict.
+      //    - Single consonant substitution ('صiرaaطa' -> 'سiرaaطa'): passes DP under general.
       final singleSub = List<String>.of(fatihah);
       final siratIdx = realRepo.getWordGlobalIndex(1, 6, 1); // صiرaaطa
       singleSub[siratIdx] = 'سiرaaطa';

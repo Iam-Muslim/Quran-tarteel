@@ -520,9 +520,8 @@ class QuranDictationMatcher {
       }
 
       // Skip-anchor confirmation requires a clean consonant skeleton.
-      // For normal matching, `insertion` is off in calibration.json so noisy
-      // extra consonants are capped separately from consonant sub/del edits,
-      // and 2-consonant words can submit 1 non-deletion edit to Stage-2 CTC.
+      // For normal matching, noisy extra consonants are capped separately from
+      // consonant sub/del edits, and 2-consonant words allow 1 non-deletion edit.
       if (strictSkip) {
         if (consEdits > 0) {
           return reject('consEdits($consEdits>0)');

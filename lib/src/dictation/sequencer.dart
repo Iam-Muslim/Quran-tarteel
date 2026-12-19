@@ -3,13 +3,11 @@
 
 import 'dart:math';
 
-import '../calibration.dart';
 import '../config.dart';
 import '../core_types.dart';
 import '../reference/words_phonemes_loader.dart';
 import '../tajweed/tajweed_engine.dart';
 import 'auto_reanchor.dart';
-import 'ctc_scorer.dart';
 import 'word_matcher.dart';
 import 'worker.dart';
 
@@ -38,7 +36,6 @@ class DictationSequencer {
   List<double> currentSegmentTokenDurations = [];
   List<double> currentSegmentTokenStarts = [];
   List<double> currentSegmentTokenEnds = [];
-  AcousticHeadWindow? _headWindow;
   int asrCharAnchor = 0;
   int _trimmedOffset = 0;
   int _activeSegmentId = 0;
@@ -53,14 +50,9 @@ class DictationSequencer {
   double _tailSilenceSeconds = 0.0;
 
   final QuranDictationMatcher _matcher = QuranDictationMatcher();
-  final CtcWordScorer _ctcScorer = CtcWordScorer();
   TrackerConfig config = const TrackerConfig();
   MatchingPolicy? _cachedPolicy;
   double? _cachedTrailingWaitSeconds;
-  final Map<String, CtcWordDecision?> _ctcCache = {};
-  int _syncCtcUs = 0;
-  int _syncCtcCalls = 0;
-  int _syncMaxCtcFrames = 0;
   TajweedEngine _tajweedEngine = const TajweedEngine();
 
   DictationSequencer(this.onEvent);
@@ -135,7 +127,6 @@ class DictationSequencer {
     currentSegmentTokenDurations = [];
     currentSegmentTokenStarts = [];
     currentSegmentTokenEnds = [];
-    _headWindow = null;
     asrCharAnchor = 0;
     _trimmedOffset = 0;
     _lastReanchorAttemptOffset = -1;
@@ -238,23 +229,13 @@ class DictationSequencer {
     currentSegmentTokenDurations = cmd.tokenDurations ?? [];
     currentSegmentTokenStarts = cmd.tokenStarts ?? [];
     currentSegmentTokenEnds = cmd.tokenEnds ?? [];
-    if (cmd.headWindow != null || cmd.isNewSegment) {
-      _headWindow = cmd.headWindow;
-    }
-    _ctcCache.clear();
-    _syncCtcUs = 0;
-    _syncCtcCalls = 0;
-    _syncMaxCtcFrames = 0;
     _processSequence();
     if (sw != null) {
       sw.stop();
       if (sw.elapsedMilliseconds >= 50) {
-        final int ctcMs = _syncCtcUs ~/ 1000;
         _log(
           () => 'Slow syncStream: ${sw.elapsedMilliseconds}ms '
-              '(asrLen=${cmd.asrText.length}, cursor=$targetWordCursor, '
-              'ctcMs=$ctcMs, ctcCalls=$_syncCtcCalls, '
-              'maxCtcFrames=$_syncMaxCtcFrames)',
+              '(asrLen=${cmd.asrText.length}, cursor=$targetWordCursor)',
           level: QuranTarteelLogLevel.warning,
         );
       }
@@ -270,7 +251,7 @@ class DictationSequencer {
     final int refEnd = (wordIndex + 1 < wordBoundaries.length)
         ? wordBoundaries[wordIndex + 1]
         : fullPhonemes.length;
-    final VariantMatchResult? candidate = VariantWordMatcher.matchWithForms(
+    return VariantWordMatcher.matchWithForms(
       matcher: _matcher,
       fullPhonemes: fullPhonemes,
       surahCharRuleClasses: surahCharRuleClasses,
@@ -290,71 +271,6 @@ class DictationSequencer {
       resolvedPolicy: _resolvedPolicy,
       resolvedTrailingWaitSeconds: _resolvedTrailingWaitSeconds,
     );
-    if (candidate == null) return null;
-
-    final CalibrationProfile? cal = config.calibration;
-    final AcousticHeadWindow? heads = _headWindow;
-    final res = candidate.result;
-    final bool isStrict = config.matchingStrictness == MatchingStrictness.strict;
-    final bool hasEdits = res.consEdits > 0 || res.vowelEdits > 0;
-    if (hasEdits && config.matchingStrictness != MatchingStrictness.beginner) {
-      CtcWordDecision? decision;
-      bool verified = false;
-      if (cal != null && heads != null && cal.wordValidated) {
-        final int firstChar = asrOffset + res.matchStart;
-        final int lastChar = asrOffset + res.tokensConsumed - 1;
-        if (firstChar >= 0 &&
-            lastChar >= firstChar &&
-            lastChar < currentSegmentCharTokenIndices.length) {
-          final int firstTok = currentSegmentCharTokenIndices[firstChar];
-          final int lastTok = currentSegmentCharTokenIndices[lastChar];
-          if (firstTok >= 0 &&
-              lastTok >= firstTok &&
-              lastTok < currentSegmentTokenEnds.length &&
-              firstTok < currentSegmentTokenStarts.length) {
-            final String refWord =
-                candidate.variantForm ?? _getWordReference(wordIndex);
-            final String cacheKey =
-                '$wordIndex:$firstTok:$lastTok:$refWord:${res.cleanAsr}';
-            if (_ctcCache.containsKey(cacheKey)) {
-              decision = _ctcCache[cacheKey];
-            } else {
-              final Stopwatch? ctcSw =
-                  config.enableDebugLogs ? (Stopwatch()..start()) : null;
-              decision = _ctcScorer.evaluateWordDecision(
-                heads: heads,
-                calibration: cal,
-                strictness: config.matchingStrictness,
-                startSec: currentSegmentTokenStarts[firstTok],
-                endSec: currentSegmentTokenEnds[lastTok],
-                refWord: refWord,
-                altWord: res.cleanAsr,
-              );
-              if (ctcSw != null) {
-                ctcSw.stop();
-                _syncCtcUs += ctcSw.elapsedMicroseconds;
-                _syncCtcCalls++;
-                if (decision != null && decision.frames > _syncMaxCtcFrames) {
-                  _syncMaxCtcFrames = decision.frames;
-                }
-              }
-              _ctcCache[cacheKey] = decision;
-            }
-            verified = decision != null;
-          }
-        }
-      }
-      if (decision != null && decision.rejected) {
-        _matcher.lastRejectReason =
-            'ctcLlr[${decision.errorClass.jsonKey}](${decision.score.toStringAsFixed(2)}>=${decision.threshold.toStringAsFixed(2)})';
-        return null;
-      }
-      if (isStrict && !verified) {
-        _matcher.lastRejectReason = 'strictUnverifiedEdit';
-        return null;
-      }
-    }
-    return candidate;
   }
 
   void _commitGreenAtAnchor(

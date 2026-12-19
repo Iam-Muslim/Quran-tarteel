@@ -8,6 +8,11 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
+## 1.2.2
+
+* **Removed Stage-2 CTC Word Verification (Breaking Cleanup):** Removed `CtcWordScorer` (`lib/src/dictation/ctc_scorer.dart`), `AcousticHeadWindow`, `TranscriptionResult.headWindow`, `inter1_log_probs` head requests/buffering in `TajweedTakeDecoder`, and word/site/fusion calibration members (`SiteErrorClass`, `SiteCalibration`, `wordValidated`, `wordPresetTaus`, `fusionHeads`, `defaultFusionWeight`, `fusionWeightsByClass`, `clipMin`, `clipMax`, `sites`, `fusionWeightForClass`, `wordTauForStrictness`). Word matching now runs directly through `QuranDictationMatcher` / `VariantWordMatcher` without dual-head matrix copying or `strictUnverifiedEdit` rejections.
+* **Fixed `missingCalibrationThreshold` Crash:** Removed the unused `word.presets.<preset>.tau` check from `MatchingPolicy.fromCalibration` that crashed on TajweedFormer v4.1 `calibration.json` profiles lacking `word.presets.general.tau`.
+
 ## 1.2.1
 
 * **TajweedFormer SDK Sync (`^4.2.2`):** Updated `quranlab_tajweedformer` dependency constraint to `^4.2.2` (over Android `4.1.2`, iOS/Windows/Linux `4.1.1`, Web `4.1.2`, and Core `4.1.1-c4`), bringing busy-device chunk pacing fixes, Android keystore attestation fallbacks, safe Android `session.cancel()` stream closing without process termination, per-key config/model isolation, `TajweedClientOptions(accelerator: false)` for CPU-only iOS runs, `client.cancelDownload()`, smart `client.model(onProgress: ...)` skipping prefetch when already open or on-device, and non-blocking Windows/Linux `client.storage()` during downloads. Updated docs and example references to `4.2.2` and fixed API/AI guide symbol names.
