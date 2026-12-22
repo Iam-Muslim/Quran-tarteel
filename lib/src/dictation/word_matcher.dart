@@ -474,6 +474,13 @@ class QuranDictationMatcher {
         'cost(${cost.toStringAsFixed(2)}>${policy.maxTotalCost.toStringAsFixed(2)})',
       );
     }
+    final bool isExact =
+        policy.maxConsonantEdits == 0 && policy.maxVowelEdits == 0;
+    if (isExact &&
+        asrOffset + endI < effectiveAsrEnd &&
+        PhoneticSymbols.isVowelChar(asrText.codeUnitAt(asrOffset + endI))) {
+      return reject('trailingVowel');
+    }
     if (vowelEdits > policy.maxVowelEdits) {
       return reject('vowelEdits($vowelEdits>${policy.maxVowelEdits})');
     }
@@ -676,6 +683,28 @@ class VariantWordMatcher {
     }
 
     if (bestRes == null) return null;
+
+    if (config.policy.maxConsonantEdits == 0 &&
+        config.policy.maxVowelEdits == 0 &&
+        !isFinal) {
+      final int effectiveEnd = min(asrEnd ?? asrText.length, asrText.length);
+      final int matchEnd = asrOffset + bestRes.tokensConsumed;
+      final String primary =
+          fullPhonemes.substring(refStart, min(refEnd, fullPhonemes.length));
+      final String matched = bestAlt?.phoneme ?? primary;
+      final int remLen = effectiveEnd - matchEnd;
+      bool canExtend(String f) =>
+          f.length > matched.length + remLen &&
+          f.startsWith(matched) &&
+          (remLen == 0 ||
+              asrText.startsWith(
+                f.substring(matched.length, matched.length + remLen),
+                matchEnd,
+              ));
+      if (canExtend(primary) || alts.any((a) => canExtend(a.phoneme))) {
+        return null;
+      }
+    }
 
     return VariantMatchResult(
       result: bestRes,

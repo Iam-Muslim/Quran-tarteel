@@ -124,14 +124,15 @@ class TajweedConfig {
 /// - [general] (normal — default): Best for **normal, everyday recitation**.
 ///   Balanced edit tolerance.
 /// - [strict]: Best for **professional or slow recitation**, or when **grading
-///   each word strictly**. Exact consonants required (`maxConsonantEdits: 0`)
-///   and tight vowel tolerance.
+///   each word strictly**. Requires exact consonants and vowels
+///   (`maxConsonantEdits: 0`, `maxVowelEdits: 0`), with no leading consonant
+///   skip or trailing vowel truncation.
 ///
 /// Note: Keep [MatchingStrictness] separate from [RecitationSpeed] (`slow`,
 /// `normal`, `fast`), which controls Tajweed harakat duration thresholds.
 enum MatchingStrictness {
   /// `strict`: for professional or slow recitation, or strict word-by-word grading.
-  /// Requires exact consonants with minimal vowel tolerance.
+  /// Requires exact consonants and vowels.
   strict,
 
   /// `general`: default balanced preset for normal, everyday recitation.
@@ -191,7 +192,7 @@ class MatchingPolicy {
 
   /// Builds the DP matching policy for the given preset:
   /// - `strict`: professional/slow recitation or strict word grading (exact
-  ///   consonants + tight vowel cap).
+  ///   consonants and vowels).
   /// - `general`: normal everyday recitation (balanced edits).
   factory MatchingPolicy.fromStrictness(
     MatchingStrictness strictness,
@@ -204,14 +205,14 @@ class MatchingPolicy {
     return switch (strictness) {
       MatchingStrictness.strict => const MatchingPolicy(
           maxConsonantEdits: 0,
-          maxVowelEdits: 2,
+          maxVowelEdits: 0,
           maxLookaheadWords: 3,
           maxLookbackWords: 8,
           vowelEditCost: vEdit,
           vowelSubCost: vSub,
           longToShortCost: l2s,
           consonantEditCost: cEdit,
-          maxTotalCost: 2.5,
+          maxTotalCost: 0.0,
         ),
       MatchingStrictness.general => const MatchingPolicy(
           maxConsonantEdits: 3,
