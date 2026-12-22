@@ -1,26 +1,16 @@
 // lib/src/dictation/auto_reanchor.dart
-// Forward-only fuzzy re-anchoring across a Surah when dictation stalls past threshold.
+// Fuzzy re-anchoring across a track when dictation stalls past threshold.
 
 import 'dart:math';
 
 import '../config.dart';
 import '../search/fuzzy_matcher.dart';
 
-/// Candidate forward jump target identified by [AutoReanchorFinder].
-class ReanchorCandidate {
-  final int wordIndex;
-  final int dist;
-  final int probeOffset;
+/// Candidate jump target identified by [AutoReanchorFinder].
+typedef ReanchorCandidate = ({int wordIndex, int dist, int probeOffset});
 
-  const ReanchorCandidate({
-    required this.wordIndex,
-    required this.dist,
-    required this.probeOffset,
-  });
-}
-
-/// Searches strictly forward within the target Surah while guarding against
-/// Mutashabihat (ambiguous similar passages).
+/// Searches within the active track while guarding against Mutashabihat
+/// (ambiguous similar passages). Respects [ReanchorPolicy.allowBackward].
 class AutoReanchorFinder {
   /// Maps a character index in [fullPhonemes] to its enclosing global word index.
   static int findWordIndexAtPhonemeOffset(
@@ -65,24 +55,28 @@ class AutoReanchorFinder {
         findNearMatches(queryText, fullPhonemes, maxDist);
     if (matches.isEmpty) return null;
 
-    final List<({int wordIndex, int dist})> candidateWords = [];
-    for (final m in matches) {
-      final int w = findWordIndexAtPhonemeOffset(
-        wordBoundaries,
-        wordCount,
-        m.start,
-      );
-      if (w > targetWordCursor) {
-        candidateWords.add((wordIndex: w, dist: m.dist));
-      }
-    }
-    if (candidateWords.isEmpty) return null;
+    final List<({int wordIndex, int dist})> candidateWords = [
+      for (final m in matches)
+        (
+          wordIndex: findWordIndexAtPhonemeOffset(
+            wordBoundaries,
+            wordCount,
+            m.start,
+          ),
+          dist: m.dist,
+        ),
+    ];
 
     candidateWords.sort((a, b) {
       if (a.dist != b.dist) return a.dist.compareTo(b.dist);
       return a.wordIndex.compareTo(b.wordIndex);
     });
     final best = candidateWords[0];
+    if (reanchor.allowBackward
+        ? best.wordIndex == targetWordCursor
+        : best.wordIndex <= targetWordCursor) {
+      return null;
+    }
 
     for (int i = 1; i < candidateWords.length; i++) {
       final c = candidateWords[i];
@@ -92,16 +86,18 @@ class AutoReanchorFinder {
       }
     }
 
-    return ReanchorCandidate(
+    return (
       wordIndex: best.wordIndex,
       dist: best.dist,
       probeOffset: offset,
     );
   }
 
-  /// Attempts to locate an unambiguous forward match for [rawQuery] strictly after
-  /// [targetWordCursor], returning `null` if no unique match meets thresholds.
-  static ReanchorCandidate? findForwardReanchor({
+  /// Attempts to locate an unambiguous match for [rawQuery] within the track
+  /// (excluding [targetWordCursor]; strictly after it when
+  /// [ReanchorPolicy.allowBackward] is `false`), returning `null` if no unique
+  /// match meets thresholds.
+  static ReanchorCandidate? findReanchor({
     required String rawQuery,
     required String fullPhonemes,
     required List<int> wordBoundaries,
@@ -110,42 +106,26 @@ class AutoReanchorFinder {
     required TrackerConfig config,
   }) {
     final reanchor = config.reanchor;
+    ReanchorCandidate? probe(String queryText, int offset) => _probeQueryWindow(
+          queryText: queryText,
+          offset: offset,
+          fullPhonemes: fullPhonemes,
+          wordBoundaries: wordBoundaries,
+          wordCount: wordCount,
+          targetWordCursor: targetWordCursor,
+          config: config,
+        );
 
     final int fullLen = min(reanchor.fullQueryMaxLen, rawQuery.length);
-    var result = _probeQueryWindow(
-      queryText: rawQuery.substring(0, fullLen),
-      offset: 0,
-      fullPhonemes: fullPhonemes,
-      wordBoundaries: wordBoundaries,
-      wordCount: wordCount,
-      targetWordCursor: targetWordCursor,
-      config: config,
-    );
+    var result = probe(rawQuery.substring(0, fullLen), 0);
 
     if (result == null && fullLen > reanchor.frontQueryMaxLen) {
-      result = _probeQueryWindow(
-        queryText: rawQuery.substring(0, reanchor.frontQueryMaxLen),
-        offset: 0,
-        fullPhonemes: fullPhonemes,
-        wordBoundaries: wordBoundaries,
-        wordCount: wordCount,
-        targetWordCursor: targetWordCursor,
-        config: config,
-      );
+      result = probe(rawQuery.substring(0, reanchor.frontQueryMaxLen), 0);
     }
 
     if (result == null && rawQuery.length > reanchor.tailQueryMaxLen) {
-      final int tailLen = min(reanchor.tailQueryMaxLen, rawQuery.length);
-      final int tailOffset = rawQuery.length - tailLen;
-      result = _probeQueryWindow(
-        queryText: rawQuery.substring(tailOffset),
-        offset: tailOffset,
-        fullPhonemes: fullPhonemes,
-        wordBoundaries: wordBoundaries,
-        wordCount: wordCount,
-        targetWordCursor: targetWordCursor,
-        config: config,
-      );
+      final int tailOffset = rawQuery.length - reanchor.tailQueryMaxLen;
+      result = probe(rawQuery.substring(tailOffset), tailOffset);
     }
 
     return result;

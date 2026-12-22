@@ -20,7 +20,7 @@ Notes on SDK behavior:
 - **Process singleton:** `TajweedClient.create(key)` is idempotent for the same key (even across hot restarts). Keep `client` and `model` alive at app scope rather than recreating per screen.
 - **Built-in microphone (`model.listen()`):** Handles permissions, interruptions, route changes, and backgrounding on Android (with a 60s capture backlog in Android SDK 4.1.1+ so slow devices never lose audio), iOS, and Web. On Windows/Linux, `model.listen()` throws `TajweedErrorCode.runtimeUnsupported` because the C SDK has no microphone — pair with [`quranlab_tajweedformer_record`](https://pub.dev/packages/quranlab_tajweedformer_record) (`^4.2.2`) (`TajweedRecorder().start(model)`) or push PCM into `model.session()`.
 - **On Web:** Ensure your Content-Security-Policy and Service Worker do not block `quranlab_tajweedformer`'s cross-origin loader, worker, or model requests. Copy [`doc/web/sw.js`](web/sw.js) as a ready-to-use COOP/COEP + cross-origin passthrough template if your host needs it.
-- **No API key yet?** You can still import [`package:quran_tarteel/scoring.dart`](../lib/scoring.dart) with `QuranRepository.loadBundled()` / `QuranRepository.fromJsonString(...)` and feed `QuranScorer` from any `TranscriptionResult` stream.
+- **No API key yet?** You can still import [`package:quran_tarteel/scoring.dart`](../lib/scoring.dart) with `QuranRepository.loadBundled()` / `QuranRepository()..loadJsonString(...)` and feed `QuranScorer` from any `TranscriptionResult` stream.
 
 ---
 
@@ -41,23 +41,31 @@ final model = await client.model();
 final repo = await QuranRepository.loadBundled();
 
 // 3. Configure and start QuranScorer
-final calibration = TajweedTakeDecoder.resolveCalibrationProfile(model);
 final qalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(model);
 final scorer = QuranScorer(
   repository: repo,
   isTajweed: true,
   config: TrackerConfig.general(
     speed: RecitationSpeed.normal,
-    calibration: calibration,
     tajweed: TajweedConfig(qalqalahTau: qalqalahTau),
   ),
 );
 await scorer.initialize();
 scorer.setTargetAyah(112, 1);
 
-// 4. Listen to results
-scorer.onWordEvaluated.listen((WordMatchedEvent event) { /* ... */ });
-scorer.onAutoReanchored.listen((AutoReanchorEvent event) { /* ... */ });
+// 4. Listen to ordered recitation events
+scorer.onEvent.listen((RecitationEvent event) {
+  switch (event) {
+    case WordPlacementEvent():
+      // Advances active cursor (no verdict)
+    case WordVerdictEvent():
+      // Sets word verdict / tajweedErrors (never moves cursor)
+    case AyahCompletedEvent():
+      // Ayah boundary / stream final completion
+    case AutoReanchorEvent():
+      // Local rewind or global Surah re-anchor
+  }
+});
 
 // 5. Bind sessions per recording take
 final binder = TajweedSessionBinder(
@@ -88,14 +96,13 @@ If your app already creates `TajweedClient`, holds a `TajweedModel`, and starts 
 1. Ensure sessions request `TajweedTakeDecoder.activeHeads` (`['log_probs', 'attr_qalqalah', 'conf']`) and `topK: TajweedTakeDecoder.defaultTopK` (`8`) when grading Tajweed (`TajweedTakeDecoder.wordOnlyHeads` = `['log_probs', 'conf']` suffices for plain tracking/search).
 2. Load `words_phonemes.json` directly into `QuranRepository`:
    ```dart
-   final repo = QuranRepository.fromJsonString(wordsPhonemesJson);
+   final repo = QuranRepository()..loadJsonString(wordsPhonemesJson);
    ```
 3. Create `QuranScorer` + `TajweedSessionBinder` and attach your existing `TajweedSession`:
    ```dart
    final scorer = QuranScorer(
      repository: repo,
      config: TrackerConfig.general(
-       calibration: TajweedTakeDecoder.resolveCalibrationProfile(model),
        tajweed: TajweedConfig(
          qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
        ),
@@ -161,7 +168,7 @@ await binder.finishAndFlush(session);
 ```
 
 ### Mode D: Model Output Only (ASR Tokens & Neural Scores Without Quran Alignment)
-Use `TajweedTakeDecoder` directly when you only want phonetic text, token timestamps, `qalqalahScore`, `confScore`, and `altProbs`:
+Use `TajweedTakeDecoder` directly when you only want phonetic text, token timestamps, `qalqalahScore`, and `altProbs`:
 
 ```dart
 final session = await model.listen(
@@ -181,13 +188,13 @@ await for (final result in TajweedTakeDecoder.decodeSessionStream(
 - Pass `requireQalqalahHead: false` if your session uses `TajweedTakeDecoder.wordOnlyHeads`.
 - On `session.finish()`, call `decoder.decodeFinishedHeads(heads)` to decode the full finalized take.
 
-### Mode E: Pure-Dart Scoring (`package:quran_tarteel/scoring.dart`)
-Zero Flutter or `record` imports — usable in server/CLI Dart tools, unit tests, or custom ASR wrappers:
+### Mode E: Decoupled Scoring (`package:quran_tarteel/scoring.dart`)
+No `quranlab_tajweedformer` or `record` dependency — usable with custom ASR wrappers (only `QuranRepository.loadBundled()` / `loadAsset()` uses `package:flutter/services.dart`):
 
 ```dart
 import 'package:quran_tarteel/scoring.dart';
 
-final repo = QuranRepository.fromJsonString(wordsPhonemesJson);
+final repo = QuranRepository()..loadJsonString(wordsPhonemesJson);
 final scorer = QuranScorer(
   repository: repo,
   isTajweed: true,
@@ -204,7 +211,6 @@ scorer.feedTranscript(transcriptionResult);
 
 | Method | Effect |
 | :--- | :--- |
-| `setTarget({required int surah, int? ayah, int? wordIndex})` | Dispatches to Surah, Ayah, or 0-based word within Ayah. |
 | `setTargetSurah(int surah, {int startGlobalWord = 0})` | Loads Surah phonemes and Tajweed rules into the worker and resets the segment cursor. |
 | `setTargetAyah(int surah, int ayah)` | Loads Surah if needed and jumps to the first word of 1-based `ayah`. |
 | `setTargetWord({required int surah, required int ayah, required int wordIndex})` | Jumps to 0-based `wordIndex` within 1-based `(surah, ayah)`. |
@@ -230,16 +236,14 @@ Presets (choose the right one for your reciter and grading goal):
 
 | Preset | Factory | `matchingStrictness` | Best For |
 | :--- | :--- | :--- | :--- |
-| **`beginner`** (easy) | `TrackerConfig.beginner(...)` | `MatchingStrictness.beginner` | **Very fast recitation** and **weaker or non-native accents**. Widest edit caps so learners don't hit false reds. |
 | **`general`** (normal — default) | `const TrackerConfig()` / `TrackerConfig.general(...)` | `MatchingStrictness.general` | **Normal, everyday recitation**. Balanced edit caps with word-length consonant cap. |
-| **`strict`** | `TrackerConfig.strict(...)` | `MatchingStrictness.strict` | **Professional or slow recitation**, or when **grading each word strictly**. Requires exact consonants, tight vowel tolerance, and no trailing consonant deletion. |
+| **`strict`** | `TrackerConfig(matchingStrictness: MatchingStrictness.strict, ...)` | `MatchingStrictness.strict` | **Professional or slow recitation**, or when **grading each word strictly**. Requires exact consonants (`maxConsonantEdits: 0`), tight vowel tolerance (`maxVowelEdits: 2`, `maxTotalCost: 2.5`). |
 
-All three preset factories default to `speed: RecitationSpeed.normal` and `enableAutoReanchor: false` — pass `speed:` and `enableAutoReanchor:` explicitly when needed. Always pass `calibration: TajweedTakeDecoder.resolveCalibrationProfile(model)` (unless supplying a custom `policy`).
+Preset builders default to `speed: RecitationSpeed.normal` and `enableAutoReanchor: false` — pass `speed:` and `enableAutoReanchor:` explicitly when needed. Pass `qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model)` inside `TajweedConfig(...)` when grading Qalqalah.
 
 Fields:
 - `recitationSpeed` (`RecitationSpeed`: `fast`, `normal`, `slow`): Selects harakat duration thresholds in `TajweedEngine`. Separate from `matchingStrictness`.
-- `matchingStrictness` (`MatchingStrictness`: `strict`, `general`, `beginner`): Selects the `MatchingPolicy` preset (when `policy` is `null`).
-- `calibration` (`CalibrationProfile?`): Calibrated model thresholds and chunk timing from `TajweedTakeDecoder.resolveCalibrationProfile(model)`. Required unless an explicit `policy` is provided.
+- `matchingStrictness` (`MatchingStrictness`: `strict`, `general`): Selects the `MatchingPolicy` preset (when `policy` is `null`).
 - `policy` (`MatchingPolicy?`): Explicit alignment cost and edit-cap overrides.
 - `enableAutoReanchor` (`bool`, default `false`): Enables forward recovery when dictation stalls.
 - `reanchorStallThreshold` (`int`, default `100`): Minimum unconsumed phonetic chars before auto-reanchor probes.
@@ -249,23 +253,24 @@ Fields:
 
 ### `MatchingPolicy` Defaults by `MatchingStrictness`
 
-| Field | `beginner` (easy) | `general` (normal, default) | `strict` |
-| :--- | :---: | :---: | :---: |
-| `maxConsonantEdits` | `4` | `3` | `0` |
-| `maxVowelEdits` | `14` | `10` | `2` |
-| `maxSkipWords` | `3` | `3` | `3` |
-| `vowelEditCost` | `1.35` | `1.35` | `1.35` |
-| `vowelSubCost` | `2.05` | `2.05` | `2.05` |
-| `longToShortCost` | `0.70` | `0.70` | `0.70` |
-| `consonantEditCost` | `2.25` | `2.25` | `2.25` |
-| `maxTotalCost` | `9.0` | `6.5` | `2.5` |
-| `allowTrailingConsonantDeletion` | `true` | `true` | `false` |
-| `capConsonantEditsByWordLength` | `false` | `true` | `true` |
+| Field | `general` (normal, default) | `strict` |
+| :--- | :---: | :---: |
+| `maxConsonantEdits` | `3` | `0` |
+| `maxVowelEdits` | `10` | `2` |
+| `maxLookaheadWords` | `3` | `3` |
+| `maxLookbackWords` | `8` | `8` |
+| `vowelEditCost` | `1.35` | `1.35` |
+| `vowelSubCost` | `0.65` | `0.65` |
+| `longToShortCost` | `0.70` | `0.70` |
+| `consonantEditCost` | `2.25` | `2.25` |
+| `maxTotalCost` | `6.5` | `2.5` |
 
-> **Recommendation for developers:** Default to `TrackerConfig.general(...)` for most users. Switch to `TrackerConfig.beginner(...)` if users recite very fast or have weaker/non-native accents where false reds hurt UX. Switch to `TrackerConfig.strict(...)` for professional/slow recitation or strict word-by-word grading where wrong words must not pass as green.
+> **Recommendation for developers:** Default to `TrackerConfig.general(...)` for most users. Switch to `TrackerConfig(matchingStrictness: MatchingStrictness.strict, ...)` for professional/slow recitation or strict word-by-word grading where wrong words must not pass as green. Custom callers can pass a custom `MatchingPolicy(...)` if needed.
+>
+> **Disabling local backward rewind:** Setting `maxLookbackWords: 0` disables local backward rewind cleanly — no separate boolean flag is needed. **Recommendation:** set `maxLookbackWords: 0` (keep it disabled) if you want predictable forward-only tracking without automatic backward jumps or cleared highlights (e.g., grading/exam flows, or apps that handle retries manually). Only leave it non-zero (default `8`) if your app specifically wants the tracker to rewind and re-grade skipped words when a reciter re-reads them. Note that `maxLookbackWords: 0` only turns off *local* rewind; if `enableAutoReanchor` is `true`, set `ReanchorPolicy(allowBackward: false)` as well to prevent global backward jumps.
 
 Matching invariant:
-- `QuranDictationMatcher` evaluates words (plus alternate Tajweed/Waqf/Wasl pronunciations from `words_phonemes.json` via `VariantWordMatcher`) using token-level edits (`longToShortCost`, `vowelEditCost`, `vowelSubCost`, `consonantEditCost`), enforcing `maxConsonantEdits`, `maxVowelEdits`, `maxTotalCost`, and `allowTrailingConsonantDeletion`.
+- `QuranDictationMatcher` evaluates words (plus alternate Tajweed/Waqf/Wasl pronunciations from `words_phonemes.json` via `VariantWordMatcher`) using token-level edits (`longToShortCost`, `vowelEditCost`, `vowelSubCost`, `consonantEditCost`), enforcing `maxConsonantEdits`, `maxVowelEdits`, and `maxTotalCost`.
 
 ---
 
@@ -278,11 +283,11 @@ Every failure condition raises a typed `QuranTarteelException(code, [cause])`:
 | `uninitialized` | `initialize()` / `setTarget*` / `feedTranscript` / `VoiceSearchController` before repository or scorer is initialized. |
 | `disposed` | Using `QuranScorer` or `TajweedSessionBinder` after `dispose()`. |
 | `invalidReferenceData` | Malformed `words_phonemes.json` structure, non-contiguous surah/ayah keys, or invalid rule/class metadata. |
-| `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null`, or `requireValidatedQalqalahTau(model)` finds no `'validated'` threshold. |
+| `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null`. |
 | `missingAcousticHead` | `log_probs` is missing, or `requireQalqalahHead: true` and `attr_qalqalah` is missing / `classes < 3` / invalid `frameMs`. |
 | `isolateStartTimeout` | Background alignment isolate did not complete startup handshake within 10 seconds. |
 
-Repository loading guard: calling `repo.loadJsonString(...)` / `loadJsonMap(...)` twice throws `StateError` unless `forceReload: true`.
+Repository loading guard: calling `repo.loadJsonString(...)` twice throws `StateError` unless `forceReload: true`.
 
 ---
 
@@ -373,7 +378,7 @@ Rapid stop/start cycles, screen disposal, or key switches can race native `Tajwe
 
 ### 3. Reporting Recited Range (`session.reportRecited`)
 
-During a continuous SDK take, track `(surah, minAyah, maxAyah)` across the initial target and every `WordMatchedEvent` emitted by `QuranScorer`. Before calling `await session.finish()` on flush:
+During a continuous SDK take, track `(surah, minAyah, maxAyah)` across the initial target and every `WordPlacementEvent` emitted by `QuranScorer`. Before calling `await session.finish()` on flush:
 
 ```dart
 await session.reportRecited(

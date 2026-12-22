@@ -36,13 +36,11 @@ class ComposedWord {
   final String phoneme;
   final List<int> charRuleClasses;
   final List<WordTajweedRule> rules;
-  final List<String> alternateForms;
 
   const ComposedWord({
     required this.phoneme,
     required this.charRuleClasses,
     required this.rules,
-    this.alternateForms = const [],
   });
 }
 
@@ -50,45 +48,20 @@ class ComposedWord {
 class QuranVerse {
   final int surah;
   final int ayah;
-  final String textPhoneme;
   final List<String> phonemeWords;
   final List<List<WordTajweedRule>> wordRules;
   final List<List<int>> wordCharClasses;
-  final List<List<String>> wordForms;
+  final List<List<ComposedWord>> wordForms;
 
   int get wordCount => phonemeWords.length;
 
   const QuranVerse({
     required this.surah,
     required this.ayah,
-    required this.textPhoneme,
     required this.phonemeWords,
     this.wordRules = const [],
     this.wordCharClasses = const [],
     this.wordForms = const [],
-  });
-}
-
-/// Continuous Surah-indexed word entry used by streaming DTW word alignment.
-class ContinuousQuranWord {
-  final int globalIndex;
-  final int surah;
-  final int ayah;
-  final int wordInAyah;
-  final String phoneme;
-  final List<WordTajweedRule> rules;
-  final List<int> charRuleClasses;
-  final List<String> alternateForms;
-
-  const ContinuousQuranWord({
-    required this.globalIndex,
-    required this.surah,
-    required this.ayah,
-    required this.wordInAyah,
-    required this.phoneme,
-    this.rules = const [],
-    this.charRuleClasses = const [],
-    this.alternateForms = const [],
   });
 }
 
@@ -229,7 +202,7 @@ abstract final class WordsPhonemesLoader {
     final List<String> phonemeWords = [];
     final List<List<WordTajweedRule>> wordRules = [];
     final List<List<int>> wordCharClasses = [];
-    final List<List<String>> wordForms = [];
+    final List<List<ComposedWord>> wordForms = [];
 
     for (int i = 0; i < rawWords.length; i++) {
       final rawWord = rawWords[i];
@@ -256,7 +229,7 @@ abstract final class WordsPhonemesLoader {
         key: key,
         wordIdx: i,
       );
-      final List<String> forms = _parseForms(rawWord['f'], key, i);
+      final List<ComposedWord> forms = _parseForms(rawWord['f'], key, i);
 
       phonemeWords.add(rawPhoneme);
       wordRules.add(rules);
@@ -267,11 +240,10 @@ abstract final class WordsPhonemesLoader {
     return QuranVerse(
       surah: surah,
       ayah: ayah,
-      textPhoneme: phonemeWords.join(''),
       phonemeWords: List<String>.unmodifiable(phonemeWords),
       wordRules: List<List<WordTajweedRule>>.unmodifiable(wordRules),
       wordCharClasses: List<List<int>>.unmodifiable(wordCharClasses),
-      wordForms: List<List<String>>.unmodifiable(wordForms),
+      wordForms: List<List<ComposedWord>>.unmodifiable(wordForms),
     );
   }
 
@@ -386,7 +358,7 @@ abstract final class WordsPhonemesLoader {
     return classes;
   }
 
-  static List<String> _parseForms(
+  static List<ComposedWord> _parseForms(
     Object? rawForms,
     String key,
     int wordIdx,
@@ -399,14 +371,29 @@ abstract final class WordsPhonemesLoader {
       );
     }
     if (rawForms.isEmpty) return const [];
-    return List<String>.unmodifiable([
+    return List<ComposedWord>.unmodifiable([
       for (final f in rawForms)
-        if (f is String)
-          f
+        if (f is Map && f['p'] is String && (f['p'] as String).isNotEmpty)
+          () {
+            final phoneme = f['p'] as String;
+            final rules = _parseRules(f['r'], key, wordIdx);
+            final charClasses = _parseCharClasses(
+              f['c'],
+              phonemeLen: phoneme.length,
+              ruleCount: rules.length,
+              key: key,
+              wordIdx: wordIdx,
+            );
+            return ComposedWord(
+              phoneme: phoneme,
+              charRuleClasses: charClasses,
+              rules: rules,
+            );
+          }()
         else
           throw QuranTarteelException(
             QuranTarteelErrorCode.invalidReferenceData,
-            'Non-string alternate form in "$key"[$wordIdx]',
+            'Invalid alternate form in "$key"[$wordIdx]',
           ),
     ]);
   }

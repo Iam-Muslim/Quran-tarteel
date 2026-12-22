@@ -24,8 +24,8 @@ void main() {
       controller.dispose();
     });
 
-    test('matches exact ayah and respects caller-supplied ignorePrefixes', () async {
-      final repo = QuranRepository.fromJsonString(_searchJson);
+    test('matches exact ayah and strips caller-supplied ignorePrefixes', () async {
+      final repo = QuranRepository()..loadJsonString(_searchJson);
       final controller = VoiceSearchController(
         repository: repo,
         ignorePrefixes: const ['بiسmلaه'],
@@ -42,7 +42,7 @@ void main() {
     });
 
     test('honors caller errorRatio directly when opt-in heuristics are off', () async {
-      final repo = QuranRepository.fromJsonString(_searchJson);
+      final repo = QuranRepository()..loadJsonString(_searchJson);
       final strictController = VoiceSearchController(repository: repo);
       await strictController.preloadIndex();
 
@@ -59,7 +59,7 @@ void main() {
     });
 
     test('emits onLog entries only when enableDebugLogs is true', () async {
-      final repo = QuranRepository.fromJsonString(_searchJson);
+      final repo = QuranRepository()..loadJsonString(_searchJson);
       final controller = VoiceSearchController(repository: repo);
       final logs = <QuranTarteelLog>[];
       final sub = controller.onLog.listen(logs.add);
@@ -99,7 +99,7 @@ void main() {
   ]
 }
 ''';
-      final repo = QuranRepository.fromJsonString(multiJson);
+      final repo = QuranRepository()..loadJsonString(multiJson);
       final controller = VoiceSearchController(repository: repo);
       await controller.preloadIndex();
 
@@ -159,6 +159,45 @@ void main() {
       expect(await controller.stopSearch('', minLength: 0), isNull);
 
       controller.dispose();
+    });
+
+    test('strips ignorePrefixes and rescues noisy starts with allowSuffixFallback',
+        () async {
+      const longJson = '''
+{
+  "1:1": [{"p": "بiسmلaهiرaحmنiرaحiiم"}],
+  "1:2": [{"p": "ءaلحaمدuلiلaaهiرaبiلaعaaلaمiiن"}]
+}
+''';
+      final repo = QuranRepository()..loadJsonString(longJson);
+      const isti = 'ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم';
+      const ayah2 = 'ءaلحaمدuلiلaaهiرaبiلaعaaلaمiiن';
+
+      final plain = VoiceSearchController(repository: repo);
+      await plain.preloadIndex();
+      expect(await plain.stopSearch('$isti$ayah2'), isNull);
+      plain.dispose();
+
+      final withPrefix = VoiceSearchController(
+        repository: repo,
+        ignorePrefixes: const [isti],
+      );
+      await withPrefix.preloadIndex();
+      final prefixHit = await withPrefix.stopSearch('$isti$ayah2');
+      expect(prefixHit?.topMatch?.surah, 1);
+      expect(prefixHit?.topMatch?.ayah, 2);
+      expect(prefixHit?.topMatch?.distance, 0);
+      withPrefix.dispose();
+
+      final withSuffix = VoiceSearchController(
+        repository: repo,
+        allowSuffixFallback: true,
+      );
+      await withSuffix.preloadIndex();
+      final suffixHit = await withSuffix.stopSearch('تaخaضaصu$ayah2');
+      expect(suffixHit?.topMatch?.surah, 1);
+      expect(suffixHit?.topMatch?.ayah, 2);
+      withSuffix.dispose();
     });
   });
 

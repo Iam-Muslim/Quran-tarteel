@@ -2,6 +2,7 @@
 // Canonical Tajweed rules, duration thresholds, factory, and typed diagnostic models.
 
 import '../config.dart';
+import '../core_types.dart';
 import '../reference/words_phonemes_loader.dart';
 
 /// Canonical Tajweed rule classification matching the `words_phonemes.json` taxonomy.
@@ -16,8 +17,7 @@ enum TajweedRuleType {
   qalqalah(8),
   shaddah(9),
   ghunnah(10),
-  plainLetter(11),
-  other(0);
+  plainLetter(11);
 
   final int ruleId;
   const TajweedRuleType(this.ruleId);
@@ -28,7 +28,7 @@ enum TajweedRuleType {
     for (final t in values) {
       if (t.ruleId == id) return t;
     }
-    return other;
+    throw ArgumentError.value(id, 'id', 'Unknown Tajweed rule id');
   }
 }
 
@@ -138,17 +138,8 @@ abstract class TajweedRule {
   ]) =>
       getThreshold(speed).evaluate(durationSeconds);
 
-  bool checkDuration(
-    double durationSeconds, [
-    RecitationSpeed speed = RecitationSpeed.normal,
-  ]) =>
-      checkDurationStatus(durationSeconds, speed) == TajweedDurationStatus.valid;
-
   double getRequiredDuration([RecitationSpeed speed = RecitationSpeed.normal]) =>
       getThreshold(speed).targetSeconds;
-
-  double getMinAllowedDuration([RecitationSpeed speed = RecitationSpeed.normal]) =>
-      getThreshold(speed).minSeconds;
 }
 
 class MaddRule extends TajweedRule {
@@ -188,7 +179,6 @@ class TajweedRuleFactory {
   ]) =>
       instantiateFromId(
         wRule.ruleId,
-        wRule.goldenLen,
         speed,
         wRule.ghunnaExpected,
         wRule.qalqalahExpected,
@@ -196,7 +186,6 @@ class TajweedRuleFactory {
 
   static TajweedRule instantiateFromId(
     int ruleId, [
-    num goldenLen = 2,
     RecitationSpeed speed = RecitationSpeed.normal,
     int ghunnaExpected = 0,
     int qalqalahLevel = 0,
@@ -268,7 +257,7 @@ class PhoneticSpan {
     required this.refEnd,
     required this.refText,
     required this.baseChar,
-    this.ruleType = TajweedRuleType.other,
+    required this.ruleType,
     this.rule,
     this.isQalqalah = false,
     this.qalqalahLevel = 0,
@@ -291,6 +280,7 @@ class ReciterError {
   final TajweedRule? expectedRule;
   final double? expectedDuration;
   final double? actualDuration;
+  final PhonemeSpan? refSpan;
 
   const ReciterError({
     required this.errorType,
@@ -301,6 +291,7 @@ class ReciterError {
     this.expectedRule,
     this.expectedDuration,
     this.actualDuration,
+    this.refSpan,
   });
 
   int get priority {

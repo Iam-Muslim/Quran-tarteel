@@ -8,7 +8,6 @@ import 'src/config.dart';
 import 'src/core_types.dart';
 import 'src/dictation/worker.dart';
 import 'src/reference/quran_repository.dart';
-import 'src/reference/words_phonemes_loader.dart';
 
 export 'src/calibration.dart' show CalibrationProfile;
 export 'src/config.dart'
@@ -25,15 +24,26 @@ export 'src/core_types.dart'
         QuranTarteelLog,
         QuranTarteelErrorCode,
         QuranTarteelException,
-        QuranCoordinate,
         PhoneticSymbols,
+        QuranWordKey,
+        QuranWordKeyX,
+        PhonemeSpan,
         TokenNeuralAcoustics,
         TranscriptionResult;
 export 'src/dictation/worker.dart'
-    show WordEvaluationVerdict, WordMatchedEvent, AutoReanchorEvent;
-export 'src/reference/quran_repository.dart' show QuranRepository;
+    show
+        WordEvaluationVerdict,
+        AyahCompletionReason,
+        RecitationEvent,
+        WordEvent,
+        WordPlacementEvent,
+        WordVerdictEvent,
+        AyahCompletedEvent,
+        TrackCompletedEvent,
+        AutoReanchorEvent;
+export 'src/reference/quran_repository.dart' show QuranRepository, QuranTrack;
 export 'src/reference/words_phonemes_loader.dart'
-    show WordTajweedRule, ComposedWord, QuranVerse, ContinuousQuranWord;
+    show WordTajweedRule, ComposedWord, QuranVerse;
 export 'src/search/voice_search.dart'
     show AyahSearchMatch, VoiceSearchResult, VoiceSearchController;
 export 'src/tajweed/tajweed_types.dart'
@@ -60,7 +70,7 @@ export 'src/tajweed/tajweed_types.dart'
 /// Consumes [TranscriptionResult]s (from `quranlab_tajweedformer` via
 /// `TajweedTakeDecoder` or any compatible ASR source), aligns phonemes using
 /// DTW in a background isolate, evaluates deterministic Tajweed rules, and emits
-/// [WordMatchedEvent] and [AutoReanchorEvent] streams.
+/// ordered [RecitationEvent]s on [onEvent].
 class QuranScorer {
   final QuranRepository repository;
   late final PhonemeAlignmentIsolate _isolate =
@@ -71,26 +81,27 @@ class QuranScorer {
   bool _isInitialized = false;
   Future<void>? _initFuture;
   bool _isDisposed = false;
-  int _targetSurah = 0;
+  int _activeTrackId = 0;
+  QuranTrack? _activeTrack;
   int? _lastStreamEpoch;
   bool _pendingNewSegment = false;
   int _currentSegmentId = 0;
   int _targetEpoch = 0;
   int _confirmedTrimCharOffset = 0;
+  (int surah, int ayah)? _activeAyahKey;
+  (int surah, int ayah)? _lastCompletedAyahKey;
+  bool _currentAyahHadSkippedWords = false;
+  bool _trackCompleted = false;
 
-  final StreamController<WordMatchedEvent> _wordEventController =
-      StreamController<WordMatchedEvent>.broadcast();
-  final StreamController<AutoReanchorEvent> _autoReanchorController =
-      StreamController<AutoReanchorEvent>.broadcast();
+  final StreamController<RecitationEvent> _eventController =
+      StreamController<RecitationEvent>.broadcast();
   final StreamController<QuranTarteelLog> _logController =
       StreamController<QuranTarteelLog>.broadcast();
 
-  /// Broadcast stream of word-level verdicts (`correct`, `tajweedWarning`, `skipped`).
-  Stream<WordMatchedEvent> get onWordEvaluated => _wordEventController.stream;
-
-  /// Broadcast stream of unambiguous forward auto-reanchor jump events.
-  Stream<AutoReanchorEvent> get onAutoReanchored =>
-      _autoReanchorController.stream;
+  /// Single ordered broadcast stream of [RecitationEvent]s
+  /// ([WordPlacementEvent], [WordVerdictEvent], [AutoReanchorEvent],
+  /// [AyahCompletedEvent]).
+  Stream<RecitationEvent> get onEvent => _eventController.stream;
 
   /// Broadcast stream of opt-in diagnostic logs emitted when
   /// `config.enableDebugLogs` is `true`.
@@ -98,7 +109,8 @@ class QuranScorer {
 
   TrackerConfig get config => _config;
   TajweedConfig get tajweedConfig => _config.tajweed;
-  int get targetSurah => _targetSurah;
+  QuranTrack? get activeTrack => _activeTrack;
+  int get activeTrackId => _activeTrackId;
   bool get isTajweed => _isTajweed;
   bool get isInitialized => _isInitialized;
   bool get isDisposed => _isDisposed;
@@ -137,8 +149,8 @@ class QuranScorer {
       return;
     }
 
-    _isolate.updateConfig(_config);
-    _isolate.setTajweedMode(_isTajweed);
+    _isolate.send(UpdateTrackerConfigCommand(config: _config));
+    _isolate.send(SetTajweedModeCommand(isTajweed: _isTajweed));
 
     _isInitialized = true;
     _emitLog(
@@ -151,18 +163,128 @@ class QuranScorer {
     );
   }
 
+  void _emitPublic(RecitationEvent event) {
+    if (!_eventController.isClosed) {
+      _eventController.add(event);
+    }
+  }
+
+  /// Resolves a track-local [wordIndex] (`wordIndex` / `newWordIndex`) to its
+  /// canonical 1-based [QuranWordKey] in [activeTrack].
+  /// Pass [trackId] (from the event) to return `null` if the active track has
+  /// already changed.
+  QuranWordKey? keyOf(int wordIndex, {int? trackId}) {
+    if (trackId != null && trackId != _activeTrackId) return null;
+    final keys = _activeTrack?.wordKeys;
+    if (keys == null || wordIndex < 0 || wordIndex >= keys.length) return null;
+    return keys[wordIndex];
+  }
+
+  bool _isStale(int targetEpoch, int trackId) =>
+      targetEpoch != _targetEpoch || trackId != _activeTrackId;
+
+  void _resetProgress() {
+    _activeAyahKey = null;
+    _lastCompletedAyahKey = null;
+    _currentAyahHadSkippedWords = false;
+    _trackCompleted = false;
+  }
+
+  void _trackAyahProgress(
+    QuranWordKey key,
+    int eventSeq,
+    int targetEpoch, {
+    required bool hadSkip,
+  }) {
+    final ayahKey = (key.surah, key.ayah);
+    if (_activeAyahKey == null) {
+      _activeAyahKey = ayahKey;
+      _currentAyahHadSkippedWords = hadSkip;
+    } else if (_activeAyahKey != ayahKey) {
+      if (_lastCompletedAyahKey != _activeAyahKey) {
+        final done = _activeAyahKey!;
+        _emitPublic(AyahCompletedEvent(
+          surah: done.$1,
+          ayah: done.$2,
+          reason: AyahCompletionReason.nextAyahStarted,
+          hadSkippedWords: _currentAyahHadSkippedWords,
+          eventSeq: eventSeq,
+          targetEpoch: targetEpoch,
+        ));
+      }
+      _lastCompletedAyahKey = null;
+      _activeAyahKey = ayahKey;
+      _currentAyahHadSkippedWords = hadSkip;
+    } else if (hadSkip) {
+      _currentAyahHadSkippedWords = true;
+    }
+  }
+
   void _handleWorkerEvent(IsolateEvent event) {
     if (_isDisposed) return;
     switch (event) {
-      case WordMatchedEvent():
-        if (event.targetEpoch == _targetEpoch &&
-            !_wordEventController.isClosed) {
-          _wordEventController.add(event);
+      case WordPlacementEvent():
+        if (_isStale(event.targetEpoch, event.trackId)) return;
+        _emitPublic(event);
+        final key = keyOf(event.wordIndex);
+        if (key != null) {
+          _trackAyahProgress(
+            key,
+            event.eventSeq,
+            event.targetEpoch,
+            hadSkip: event.isStructuralSkip,
+          );
         }
+      case WordVerdictEvent():
+        if (_isStale(event.targetEpoch, event.trackId)) return;
+        _emitPublic(event);
       case AutoReanchorEvent():
-        if (event.targetEpoch == _targetEpoch &&
-            !_autoReanchorController.isClosed) {
-          _autoReanchorController.add(event);
+        if (_isStale(event.targetEpoch, event.trackId)) return;
+        final key = keyOf(event.newWordIndex);
+        if (key != null) {
+          final newAyah = (key.surah, key.ayah);
+          if (_lastCompletedAyahKey == newAyah) _lastCompletedAyahKey = null;
+          _activeAyahKey = newAyah;
+          _currentAyahHadSkippedWords = false;
+        }
+        _trackCompleted = false;
+        _emitPublic(event);
+      case AyahCompletedEvent():
+        _emitPublic(event);
+      case TrackCompletedEvent():
+        _emitPublic(event);
+      case StreamFinalizedEvent():
+        if (_isStale(event.targetEpoch, event.trackId)) return;
+        final key = keyOf(event.lastWordIndex);
+        if (key != null) {
+          final next = keyOf(event.lastWordIndex + 1);
+          final isAyahEnd = next == null ||
+              next.surah != key.surah ||
+              next.ayah != key.ayah;
+          final ayahKey = (key.surah, key.ayah);
+          if (isAyahEnd && _lastCompletedAyahKey != ayahKey) {
+            _lastCompletedAyahKey = ayahKey;
+            _emitPublic(AyahCompletedEvent(
+              surah: key.surah,
+              ayah: key.ayah,
+              reason: AyahCompletionReason.streamFinal,
+              hadSkippedWords: _currentAyahHadSkippedWords,
+              eventSeq: event.eventSeq,
+              targetEpoch: event.targetEpoch,
+            ));
+          }
+        }
+        final track = _activeTrack;
+        if (!_trackCompleted &&
+            track != null &&
+            event.lastWordIndex == track.wordCount - 1) {
+          _trackCompleted = true;
+          _emitPublic(TrackCompletedEvent(
+            trackId: event.trackId,
+            lastWordIndex: event.lastWordIndex,
+            eventSeq: event.eventSeq,
+            targetEpoch: event.targetEpoch,
+          ));
         }
       case BufferTrimmedEvent():
         if (event.segmentEpoch == _currentSegmentId &&
@@ -170,12 +292,10 @@ class QuranScorer {
           _confirmedTrimCharOffset = event.trimmedCharOffset;
         }
       case DebugLogEvent(:final entry):
-        if (!_logController.isClosed) {
-          _logController.add(entry);
-        }
+        if (!_logController.isClosed) _logController.add(entry);
       case IsolateErrorEvent(:final error, :final stackTrace):
-        if (!_wordEventController.isClosed) {
-          _wordEventController.addError(error, stackTrace);
+        if (!_eventController.isClosed) {
+          _eventController.addError(error, stackTrace);
         }
     }
   }
@@ -189,111 +309,81 @@ class QuranScorer {
     _logController.add(QuranTarteelLog(level, tag, build()));
   }
 
-  /// Targets [surah] and optionally seeks to [ayah] / 0-based [wordIndex].
-  void setTarget({
-    required int surah,
-    int? ayah,
-    int? wordIndex,
-  }) {
+  /// Loads an arbitrary contiguous [QuranTrack] into the alignment worker.
+  void setTargetTrack(QuranTrack track, {int startWordIndex = 0}) {
     _requireActive();
-    if (ayah == null && wordIndex == null) {
-      setTargetSurah(surah);
-    } else if (wordIndex == null) {
-      setTargetAyah(surah, ayah!);
-    } else {
-      setTargetWord(surah: surah, ayah: ayah ?? 1, wordIndex: wordIndex);
-    }
-  }
-
-  /// Loads 1-based [surahNumber] into the alignment worker starting at [startGlobalWord].
-  void setTargetSurah(
-    int surahNumber, {
-    int startGlobalWord = 0,
-  }) {
-    _requireActive();
-    if (!_isInitialized || !repository.isLoaded) {
+    if (!_isInitialized) {
       throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
     }
-
-    final words = repository.getSurahWords(surahNumber);
     RangeError.checkValueInInterval(
-      startGlobalWord,
+      startWordIndex,
       0,
-      words.length,
-      'startGlobalWord',
+      track.wordCount,
+      'startWordIndex',
     );
 
-    _targetSurah = surahNumber;
+    _activeTrack = track;
+    _activeTrackId++;
     _pendingNewSegment = true;
     _currentSegmentId++;
     _targetEpoch++;
     _confirmedTrimCharOffset = 0;
+    _resetProgress();
 
-    final List<String> phonemeWords = words.map((w) => w.phoneme).toList();
-    final List<List<WordTajweedRule>> wordRules =
-        words.map((w) => w.rules).toList();
-    final List<int> charRuleClasses =
-        words.expand((w) => w.charRuleClasses).toList();
-    final List<List<String>> wordForms =
-        words.map((w) => w.alternateForms).toList();
-    final List<int> boundaries = _calculateBoundaries(phonemeWords);
-    final String fullPhonemes = phonemeWords.join('');
-    final List<int> ayahs = words.map((w) => w.ayah).toList();
-    final List<int> wordsInAyah = words.map((w) => w.wordInAyah).toList();
-
-    _isolate.setSurahReference(
-      fullPhonemes,
-      boundaries,
-      isTajweed: _isTajweed,
-      startGlobalWord: startGlobalWord,
-      surahNumber: surahNumber,
-      targetEpoch: _targetEpoch,
-      ayahs: ayahs,
-      wordsInAyah: wordsInAyah,
-      wordRules: wordRules,
-      charRuleClasses: charRuleClasses,
-      wordForms: wordForms,
+    _isolate.send(
+      LoadTrackCommand(
+        trackId: _activeTrackId,
+        fullPhonemes: track.fullPhonemes,
+        boundaries: track.wordBoundaries,
+        isTajweed: _isTajweed,
+        startWordIndex: startWordIndex,
+        targetEpoch: _targetEpoch,
+        wordRules: track.wordRules,
+        charRuleClasses: track.charRuleClasses,
+        wordForms: track.wordForms,
+      ),
     );
   }
 
-  void _setTargetAt(int surahNumber, int globalWordIndex) {
-    if (_targetSurah != surahNumber) {
-      setTargetSurah(surahNumber, startGlobalWord: globalWordIndex);
-    } else {
-      jumpToWord(globalWordIndex);
-    }
-  }
+  /// Loads a contiguous range `[start, end]` of 1-based [QuranWordKey]s.
+  void setTargetRange(
+    QuranWordKey start,
+    QuranWordKey end, {
+    int startWordIndex = 0,
+  }) =>
+      setTargetTrack(
+        repository.buildRangeTrack(start, end),
+        startWordIndex: startWordIndex,
+      );
+
+  /// Loads 1-based [surahNumber] starting at [startGlobalWord].
+  void setTargetSurah(int surahNumber, {int startGlobalWord = 0}) =>
+      setTargetTrack(
+        repository.buildSurahTrack(surahNumber),
+        startWordIndex: startGlobalWord,
+      );
 
   /// Targets 1-based `(surahNumber, ayahNumber)`.
-  void setTargetAyah(int surahNumber, int ayahNumber) {
-    _requireActive();
-    if (!_isInitialized || !repository.isLoaded) {
-      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
+  void setTargetAyah(int surahNumber, int ayahNumber) =>
+      setTargetWord((surah: surahNumber, ayah: ayahNumber, word: 1));
+
+  /// Targets 1-based [QuranWordKey] (`surah:ayah:word`).
+  /// Jumps within [activeTrack] when present; otherwise loads that surah's track.
+  void setTargetWord(QuranWordKey key) {
+    final idx = _activeTrack?.wordKeys.indexOf(key) ?? -1;
+    if (idx >= 0) {
+      jumpToWord(idx);
+    } else {
+      setTargetSurah(
+        key.surah,
+        startGlobalWord:
+            repository.wordOffsetInSurah(key.surah, key.ayah, key.word),
+      );
     }
-    _setTargetAt(
-      surahNumber,
-      repository.getAyahStartGlobalIndex(surahNumber, ayahNumber),
-    );
   }
 
-  /// Targets 1-based `(surah, ayah)` at 0-based [wordIndex].
-  void setTargetWord({
-    required int surah,
-    required int ayah,
-    required int wordIndex,
-  }) {
-    _requireActive();
-    if (!_isInitialized || !repository.isLoaded) {
-      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
-    }
-    _setTargetAt(
-      surah,
-      repository.getWordGlobalIndex(surah, ayah, wordIndex),
-    );
-  }
-
-  /// Seeks alignment cursor within the active Surah to [globalWordIndex].
-  void jumpToWord(int globalWordIndex) {
+  /// Seeks alignment cursor within the active track to [wordIndex].
+  void jumpToWord(int wordIndex) {
     _requireActive();
     if (!_isInitialized) {
       throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
@@ -302,7 +392,8 @@ class QuranScorer {
     _currentSegmentId++;
     _targetEpoch++;
     _confirmedTrimCharOffset = 0;
-    _isolate.jumpToWord(globalWordIndex, targetEpoch: _targetEpoch);
+    _resetProgress();
+    _isolate.send(JumpToWordCommand(wordIndex: wordIndex, targetEpoch: _targetEpoch));
   }
 
   /// Feeds a cumulative partial or final [TranscriptionResult] into alignment.
@@ -324,7 +415,12 @@ class QuranScorer {
     _lastStreamEpoch = result.streamEpoch;
 
     final int maxCount = min(result.tokens.length, result.timestamps.length);
-    if (maxCount == 0) return;
+    final bool hasStateSignal =
+        result.isFinal || !result.speech || isNewSegment;
+    if (maxCount == 0) {
+      if (hasStateSignal) _sendEmptyStateUpdate(result, isNewSegment);
+      return;
+    }
 
     final bool needTimingArrays = _isTajweed;
 
@@ -363,7 +459,10 @@ class QuranScorer {
       }
       filteredTokIdx++;
     }
-    if (timestamps.isEmpty) return;
+    if (timestamps.isEmpty) {
+      if (hasStateSignal) _sendEmptyStateUpdate(result, isNewSegment);
+      return;
+    }
 
     final String fullText = textBuf.toString();
     final int baseOffset =
@@ -374,15 +473,6 @@ class QuranScorer {
         baseOffset > 0 ? fullText.substring(baseOffset) : fullText;
     final List<double> sendTimestamps =
         baseOffset > 0 ? timestamps.sublist(baseOffset) : timestamps;
-    final double tailSilenceSeconds =
-        (sendTimestamps.isNotEmpty && result.audioElapsedSeconds != null)
-            ? max(0.0, result.audioElapsedSeconds! - sendTimestamps.last)
-            : 0.0;
-    if (sendTimestamps.isNotEmpty &&
-        result.audioElapsedSeconds != null &&
-        result.audioElapsedSeconds! > sendTimestamps.last) {
-      sendTimestamps[sendTimestamps.length - 1] = result.audioElapsedSeconds!;
-    }
     final List<TokenNeuralAcoustics> sendAcoustics =
         baseOffset > 0 ? acoustics.sublist(baseOffset) : acoustics;
     final List<int>? sendTokenIndices = tokenIndices == null
@@ -390,19 +480,37 @@ class QuranScorer {
         : (baseOffset > 0 ? tokenIndices.sublist(baseOffset) : tokenIndices);
 
     _pendingNewSegment = false;
-    _isolate.syncStream(
-      sendText,
-      sendTimestamps,
-      isNewSegment,
-      sendAcoustics,
-      sendTokenIndices,
-      sendTokenDurations,
-      sendTokenStarts,
-      sendTokenEnds,
-      result.isFinal,
-      baseOffset,
-      _currentSegmentId,
-      tailSilenceSeconds,
+    _isolate.send(
+      SyncStreamCommand(
+        asrText: sendText,
+        baseCharOffset: baseOffset,
+        segmentId: _currentSegmentId,
+        timestamps: sendTimestamps,
+        isNewSegment: isNewSegment,
+        isFinal: result.isFinal,
+        neuralAcoustics: sendAcoustics,
+        charTokenIndices: sendTokenIndices,
+        tokenDurations: sendTokenDurations,
+        tokenStarts: sendTokenStarts,
+        tokenEnds: sendTokenEnds,
+        speech: result.speech,
+      ),
+    );
+  }
+
+  void _sendEmptyStateUpdate(TranscriptionResult result, bool isNewSegment) {
+    _pendingNewSegment = false;
+    _isolate.send(
+      SyncStreamCommand(
+        asrText: '',
+        baseCharOffset: _confirmedTrimCharOffset,
+        segmentId: _currentSegmentId,
+        timestamps: const [],
+        isNewSegment: isNewSegment,
+        isFinal: result.isFinal,
+        isEmptyStateUpdate: !isNewSegment,
+        speech: result.speech,
+      ),
     );
   }
 
@@ -419,7 +527,7 @@ class QuranScorer {
     _requireActive();
     _isTajweed = active;
     if (_isInitialized) {
-      _isolate.setTajweedMode(active);
+      _isolate.send(SetTajweedModeCommand(isTajweed: active));
     }
   }
 
@@ -429,7 +537,7 @@ class QuranScorer {
     final bool enabledNow = newConfig.enableDebugLogs && !_config.enableDebugLogs;
     _config = newConfig;
     if (_isInitialized) {
-      _isolate.updateConfig(newConfig);
+      _isolate.send(UpdateTrackerConfigCommand(config: newConfig));
     }
     if (enabledNow) {
       _emitLog(
@@ -447,18 +555,8 @@ class QuranScorer {
     _requireActive();
     _config = _config.copyWith(tajweed: newTajweedConfig);
     if (_isInitialized) {
-      _isolate.updateTajweedConfig(newTajweedConfig);
+      _isolate.send(UpdateTrackerConfigCommand(config: _config));
     }
-  }
-
-  List<int> _calculateBoundaries(List<String> phonemeWords) {
-    final List<int> boundaries = [0];
-    int currentOffset = 0;
-    for (final w in phonemeWords) {
-      currentOffset += w.length;
-      boundaries.add(currentOffset);
-    }
-    return boundaries;
   }
 
   /// Terminates the alignment isolate and closes output streams.
@@ -469,11 +567,8 @@ class QuranScorer {
 
     _isolate.stop();
 
-    if (!_wordEventController.isClosed) {
-      _wordEventController.close();
-    }
-    if (!_autoReanchorController.isClosed) {
-      _autoReanchorController.close();
+    if (!_eventController.isClosed) {
+      _eventController.close();
     }
     if (!_logController.isClosed) {
       _logController.close();

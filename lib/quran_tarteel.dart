@@ -31,21 +31,12 @@ class TajweedSessionBinder {
   bool _sawFinalChunk = false;
   bool _isDisposed = false;
 
-  final StreamController<TranscriptionResult> _transcriptController =
-      StreamController<TranscriptionResult>.broadcast();
   final StreamController<TajweedEvent> _eventController =
       StreamController<TajweedEvent>.broadcast();
-
-  /// Decoded streaming & final transcripts produced by the attached session.
-  /// Any chunk-stream errors from the SDK are forwarded onto this stream.
-  Stream<TranscriptionResult> get onTranscription => _transcriptController.stream;
 
   /// Forwarded SDK session lifecycle events (`TajweedBackendChanged`, `TajweedEnded`, etc.).
   /// Any event-stream errors from the SDK are forwarded onto this stream.
   Stream<TajweedEvent> get onSessionEvent => _eventController.stream;
-
-  /// Whether a live [TajweedSession] is currently attached.
-  bool get isAttached => _chunkSub != null || _eventSub != null;
 
   TajweedSessionBinder({
     required TajweedTokens vocab,
@@ -60,12 +51,12 @@ class TajweedSessionBinder {
         );
 
   void _reportError(
-    StreamController<dynamic> controller,
     Object error,
-    StackTrace stackTrace,
-  ) {
+    StackTrace stackTrace, {
+    StreamController<dynamic>? controller,
+  }) {
     onError?.call(error, stackTrace);
-    if (!controller.isClosed) {
+    if (controller != null && !controller.isClosed) {
       controller.addError(error, stackTrace);
     }
   }
@@ -90,17 +81,14 @@ class TajweedSessionBinder {
         try {
           final result = decoder.decodeChunk(chunk, streamEpoch: epoch);
           if (result.isFinal) _sawFinalChunk = true;
-          if (!_transcriptController.isClosed) {
-            _transcriptController.add(result);
-          }
           scorer.feedTranscript(result);
         } catch (error, stackTrace) {
-          _reportError(_transcriptController, error, stackTrace);
+          _reportError(error, stackTrace);
         }
       },
       onError: (Object error, StackTrace stackTrace) {
         if (_isDisposed || _streamEpoch != epoch) return;
-        _reportError(_transcriptController, error, stackTrace);
+        _reportError(error, stackTrace);
       },
     );
 
@@ -109,6 +97,7 @@ class TajweedSessionBinder {
         if (_isDisposed || _streamEpoch != epoch) return;
         if (event is TajweedBackendChanged && event.fromChunk == 0) {
           decoder.resetTake();
+          scorer.resetBuffer();
         }
         if (!_eventController.isClosed) {
           _eventController.add(event);
@@ -116,7 +105,7 @@ class TajweedSessionBinder {
       },
       onError: (Object error, StackTrace stackTrace) {
         if (_isDisposed || _streamEpoch != epoch) return;
-        _reportError(_eventController, error, stackTrace);
+        _reportError(error, stackTrace, controller: _eventController);
       },
     );
   }
@@ -134,9 +123,6 @@ class TajweedSessionBinder {
     }
     if (!_sawFinalChunk) {
       final result = decoder.decodeFinishedHeads(heads, streamEpoch: epoch);
-      if (!_transcriptController.isClosed) {
-        _transcriptController.add(result);
-      }
       scorer.feedTranscript(result);
     }
     if (!_isDisposed && _streamEpoch == epoch) {
@@ -165,9 +151,6 @@ class TajweedSessionBinder {
     if (_isDisposed) return;
     _isDisposed = true;
     await detach();
-    if (!_transcriptController.isClosed) {
-      await _transcriptController.close();
-    }
     if (!_eventController.isClosed) {
       await _eventController.close();
     }

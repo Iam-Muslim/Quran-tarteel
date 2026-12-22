@@ -7,38 +7,23 @@ import 'dart:typed_data';
 
 import '../core_types.dart';
 import '../reference/quran_repository.dart';
-import '../reference/words_phonemes_loader.dart';
 import 'fuzzy_matcher.dart';
 import 'search_transport_io.dart'
     if (dart.library.js_interop) 'search_transport_web.dart';
 
-class PhonemesSearchSpan {
-  final int surahIdx;
-  final int ayahIdx;
-  final int wordIdx;
-  final int phonemesIdx;
+typedef PhonemesSearchSpan = ({
+  int surahIdx,
+  int ayahIdx,
+  int wordIdx,
+  int phonemesIdx,
+});
 
-  const PhonemesSearchSpan({
-    required this.surahIdx,
-    required this.ayahIdx,
-    required this.wordIdx,
-    required this.phonemesIdx,
-  });
-}
-
-class PhonemesSearchResult {
-  final PhonemesSearchSpan start;
-  final PhonemesSearchSpan end;
-  final PhonemesSearchSpan mid;
-  final int distance;
-
-  const PhonemesSearchResult({
-    required this.start,
-    required this.end,
-    required this.mid,
-    required this.distance,
-  });
-}
+typedef PhonemesSearchResult = ({
+  PhonemesSearchSpan start,
+  PhonemesSearchSpan end,
+  PhonemesSearchSpan mid,
+  int distance,
+});
 
 class PhoneticSearch {
   late Uint16List _indexArray;
@@ -88,7 +73,7 @@ class PhoneticSearch {
           }
           if (wordIdx < forms.length) {
             for (final alt in forms[wordIdx]) {
-              _markMaskChars(mask, alt);
+              _markMaskChars(mask, alt.phoneme);
             }
           }
         }
@@ -100,27 +85,6 @@ class PhoneticSearch {
     _coreCodeMask = mask;
     await _worker.start(_refPhNorm);
     _isLoaded = true;
-  }
-
-  static Uint8List buildCoreCodeMask(QuranRepository repository) {
-    if (!repository.isLoaded) {
-      throw const QuranTarteelException(QuranTarteelErrorCode.uninitialized);
-    }
-    final arr = _newMask();
-    final int surahCount = repository.surahCount;
-    for (int surah = 1; surah <= surahCount; surah++) {
-      for (final verse in repository.getSurah(surah)) {
-        for (final word in verse.phonemeWords) {
-          _markMaskChars(arr, word);
-        }
-        for (final forms in verse.wordForms) {
-          for (final alt in forms) {
-            _markMaskChars(arr, alt);
-          }
-        }
-      }
-    }
-    return arr;
   }
 
   static String normalizeQuery(
@@ -157,7 +121,7 @@ class PhoneticSearch {
       throw RangeError.range(refIdx, 0, _refPhNorm.length - 1, 'refIdx');
     }
     final int rowOffset = refIdx * 3;
-    return PhonemesSearchSpan(
+    return (
       surahIdx: _indexArray[rowOffset + 0],
       ayahIdx: _indexArray[rowOffset + 1],
       wordIdx: _indexArray[rowOffset + 2],
@@ -183,7 +147,7 @@ class PhoneticSearch {
 
     final List<PhonemesSearchResult> results = [
       for (final out in outs)
-        PhonemesSearchResult(
+        (
           start: _refIdxToSpan(out.start),
           end: _refIdxToSpan(out.end - 1),
           mid: _refIdxToSpan((out.start + out.end - 1) ~/ 2),
@@ -211,9 +175,6 @@ class AyahSearchMatch {
   final int wordIdx;
   final int startWordIdx;
   final int endWordIdx;
-  final String? textPhoneme;
-
-  bool get isMultiAyah => startAyah != endAyah;
 
   const AyahSearchMatch({
     required this.surah,
@@ -225,7 +186,6 @@ class AyahSearchMatch {
     this.endWordIdx = 0,
     int? startAyah,
     int? endAyah,
-    this.textPhoneme,
   })  : startAyah = startAyah ?? ayah,
         endAyah = endAyah ?? ayah;
 }
@@ -242,8 +202,6 @@ class VoiceSearchResult {
     required this.isUnique,
     this.topMatch,
   });
-
-  bool get hasCandidates => candidates.isNotEmpty;
 }
 
 class VoiceSearchController {
@@ -361,7 +319,6 @@ class VoiceSearchController {
   }
 
   Future<void> startSearch() async {
-    _sessionEpoch++;
     clear();
     await preloadIndex();
   }
@@ -516,7 +473,6 @@ class VoiceSearchController {
     bool Function(int surah, int ayah)? ayahFilter,
     bool logNonUnique = false,
   }) async {
-
     String textToSearch = normText;
     final prefixes = _normalizedPrefixes;
     if (prefixes != null && textToSearch.length > 18) {
@@ -587,7 +543,6 @@ class VoiceSearchController {
     for (final r in sorted.take(maxCandidates)) {
       final int s = r.mid.surahIdx;
       final int a = r.mid.ayahIdx;
-      final QuranVerse verse = repository.getVerse(s, a);
 
       final double score =
           (1.0 - (r.distance / max(1, searchLen))).clamp(0.0, 1.0);
@@ -613,7 +568,6 @@ class VoiceSearchController {
           wordIdx: r.mid.wordIdx,
           startWordIdx: r.start.wordIdx,
           endWordIdx: r.end.wordIdx,
-          textPhoneme: verse.textPhoneme,
         ),
       );
     }

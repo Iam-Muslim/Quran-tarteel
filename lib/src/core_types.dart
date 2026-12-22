@@ -1,5 +1,5 @@
 // lib/src/core_types.dart
-// Typed domain codes, compact 32-bit coordinates, phonetic predicates, and acoustic frames.
+// Typed domain codes, phonetic predicates, and acoustic frames.
 
 enum QuranTarteelLogLevel {
   debug,
@@ -91,35 +91,11 @@ class QuranTarteelException implements Exception {
       : 'QuranTarteelException(${code.name}: $cause)';
 }
 
-/// Compact 32-bit packing for `(surah, ayah, word0)` and `(surah, ayah)` keys.
-abstract final class QuranCoordinate {
-  static int packWordKey(int surah, int ayah, int word0) =>
-      ((surah & 0xFF) << 20) | ((ayah & 0xFFF) << 8) | (word0 & 0xFF);
-
-  static (int surah, int ayah, int word0) unpackWordKey(int key) => (
-        (key >> 20) & 0xFF,
-        (key >> 8) & 0xFFF,
-        key & 0xFF,
-      );
-
-  static int packAyahKey(int surah, int ayah) =>
-      ((surah & 0xFFFF) << 16) | (ayah & 0xFFFF);
-
-  static (int surah, int ayah) unpackAyahKey(int key) => (
-        (key >> 16) & 0xFFFF,
-        key & 0xFFFF,
-      );
-}
-
 /// Stateless tj3 phonetic character predicates and UTF-16 code-unit constants.
 abstract final class PhoneticSymbols {
-  static const int wordBarCodeUnit = 0x007C; // '|'
   static const int vowelACodeUnit = 0x61; // 'a'
   static const int vowelICodeUnit = 0x69; // 'i'
   static const int vowelUCodeUnit = 0x75; // 'u'
-  static const int nunCodeUnit = 0x0646; // 'ن'
-  static const int nasalNunCodeUnit = 0x06BA; // 'ں'
-  static const int meemCodeUnit = 0x0645; // 'م'
 
   static bool isControlToken(String token) =>
       token.isEmpty ||
@@ -128,23 +104,6 @@ abstract final class PhoneticSymbols {
 
   static bool isVowelChar(int code) =>
       code == vowelACodeUnit || code == vowelICodeUnit || code == vowelUCodeUnit;
-
-  static bool isTanweenNasalChar(int code) =>
-      code == nunCodeUnit || code == nasalNunCodeUnit || code == meemCodeUnit;
-
-  static bool isMaddLongVowel(String text, int idx) {
-    if (idx < 0 || idx >= text.length) return false;
-    final int code = text.codeUnitAt(idx);
-    if (!isVowelChar(code)) return false;
-    if (idx > 0 && text.codeUnitAt(idx - 1) == code) return true;
-    if (idx + 1 < text.length && text.codeUnitAt(idx + 1) == code) return true;
-    return false;
-  }
-
-  static bool isTashkeelChar(String text, int idx) {
-    if (idx < 0 || idx >= text.length) return false;
-    return isVowelChar(text.codeUnitAt(idx)) && !isMaddLongVowel(text, idx);
-  }
 
   /// Counts non-vowel consonant symbols in `text[start..end)`.
   static int countConsonants(String text, [int start = 0, int? end]) {
@@ -169,15 +128,17 @@ abstract final class PhoneticSymbols {
 /// Frame-averaged neural metrics for one recognized token from TajweedFormer V4
 /// active heads (`log_probs`, `attr_qalqalah`, `conf`).
 class TokenNeuralAcoustics {
-  final double qalqalahScore;
-  final double? confScore;
-  final double? topLogProb;
+  /// Calibrated Qalqalah burst probability when the post-release window is
+  /// fully covered without gaps; `null` when unavailable/incomplete.
+  final double? qalqalahScore;
+  final bool isQalqalahComplete;
+  final bool hasQalqalahGap;
   final Map<String, double> altProbs;
 
   const TokenNeuralAcoustics({
-    this.qalqalahScore = 0.0,
-    this.confScore,
-    this.topLogProb,
+    this.qalqalahScore,
+    this.isQalqalahComplete = false,
+    this.hasQalqalahGap = false,
     this.altProbs = const {},
   });
 
@@ -194,7 +155,7 @@ class TranscriptionResult {
   final List<double> durations;
   final List<TokenNeuralAcoustics> neuralAcoustics;
   final int streamEpoch;
-  final double? audioElapsedSeconds;
+  final bool speech;
 
   const TranscriptionResult({
     required this.text,
@@ -205,6 +166,24 @@ class TranscriptionResult {
     this.durations = const [],
     this.neuralAcoustics = const [],
     this.streamEpoch = 0,
-    this.audioElapsedSeconds,
+    this.speech = false,
   });
+}
+
+/// Canonical 1-based Quran word address (`surah:ayah:word`).
+typedef QuranWordKey = ({int surah, int ayah, int word});
+
+/// Half-open phoneme span `[start, end)` relative to a matched word form
+/// (`variantIndex == -1` canonical, `>= 0` `alternateForms[variantIndex]`).
+typedef PhonemeSpan = ({int variantIndex, int start, int end});
+
+extension QuranWordKeyX on QuranWordKey {
+  String toLocation() => '$surah:$ayah:$word';
+
+  int compareTo(QuranWordKey other) {
+    final s = surah.compareTo(other.surah);
+    if (s != 0) return s;
+    final a = ayah.compareTo(other.ayah);
+    return a != 0 ? a : word.compareTo(other.word);
+  }
 }

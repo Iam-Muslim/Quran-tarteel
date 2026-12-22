@@ -1,5 +1,5 @@
 // lib/src/calibration.dart
-// Pure-Dart parser and typed model for Quran Lab `calibration.json` (v4.0+ / v4.1+).
+// Pure-Dart parser and typed model for Quran Lab `calibration.json` (v4.2+ schema).
 
 import 'dart:convert';
 
@@ -7,51 +7,35 @@ import 'dart:convert';
 class CalibrationProfile {
   final String? modelId;
   final String contextId;
-  final int? chunkMs;
-  final String defaultPreset;
+  final String? defaultPreset;
+  final Map<String, double> qalqalahPresetTau;
 
   // Qalqalah threshold
   final double? qalqalahTau;
-  final Map<String, double> qalqalahPresetTau;
 
   const CalibrationProfile({
     this.modelId,
     required this.contextId,
-    this.chunkMs,
-    this.defaultPreset = 'balanced',
+    this.defaultPreset,
     this.qalqalahTau,
     this.qalqalahPresetTau = const {},
   });
 
-  /// Parses `chunkMs` from context IDs like `c8_l64` (160ms), `c16_l64` (320ms), `c24_l72` (480ms),
-  /// when not directly provided by `model.chunkMs()`.
-  static int? parseChunkMs(String contextId) {
-    final match = RegExp(r'^c(\d+)(?:_|$)').firstMatch(contextId);
-    if (match != null) {
-      final int? frames = int.tryParse(match.group(1)!);
-      if (frames != null && frames > 0) {
-        return frames * 20;
-      }
-    }
-    return null;
-  }
-
-  /// Derives streaming tail wait before accepting incomplete trailing vowels/words
-  /// from two model streaming chunks (`2 * chunkMs` in seconds).
-  double? get derivedTrailingWaitSeconds =>
-      (chunkMs != null && chunkMs! > 0) ? (chunkMs! * 2) / 1000.0 : null;
-
   double? resolvedQalqalahTau([String? preset]) {
-    final String key = preset ?? defaultPreset;
-    return qalqalahPresetTau[key] ?? qalqalahTau;
+    final String? key = preset ?? defaultPreset;
+    if (key != null && qalqalahPresetTau.containsKey(key)) {
+      return qalqalahPresetTau[key];
+    }
+    if (preset != null && qalqalahPresetTau.isNotEmpty) {
+      return null;
+    }
+    return qalqalahTau;
   }
 
-  /// Parses raw `calibration.json` text into a [CalibrationProfile] for [context]
-  /// using `model.chunkMs()` when provided.
+  /// Parses raw `calibration.json` text into a [CalibrationProfile] for [context].
   static CalibrationProfile? tryParseJson(
     String jsonString, {
     String? context,
-    int? chunkMs,
   }) {
     if (jsonString.trim().isEmpty) return null;
     try {
@@ -60,7 +44,6 @@ class CalibrationProfile {
       return fromMap(
         decoded.cast<String, dynamic>(),
         context: context,
-        chunkMs: chunkMs,
       );
     } catch (_) {
       return null;
@@ -71,57 +54,48 @@ class CalibrationProfile {
   static CalibrationProfile? fromMap(
     Map<String, dynamic> root, {
     String? context,
-    int? chunkMs,
   }) {
     final rawContexts = root['contexts'];
     if (rawContexts is! Map || rawContexts.isEmpty) return null;
 
     final String? defCtx = root['default_context'] as String?;
-    String? chosenCtx = (context != null && rawContexts.containsKey(context))
-        ? context
-        : (defCtx != null && rawContexts.containsKey(defCtx)
-            ? defCtx
-            : rawContexts.keys.whereType<String>().firstOrNull);
+    final String? chosenCtx =
+        (context != null && rawContexts.containsKey(context))
+            ? context
+            : (context == null &&
+                    defCtx != null &&
+                    rawContexts.containsKey(defCtx))
+                ? defCtx
+                : null;
     if (chosenCtx == null || chosenCtx.isEmpty) return null;
 
     final ctxMap = rawContexts[chosenCtx];
     if (ctxMap is! Map) return null;
 
-    final String defaultPreset =
-        (root['default_preset'] as String?) ?? 'balanced';
+    final String? defaultPreset = root['default_preset'] as String?;
     final String? modelId = root['model_id'] as String?;
-    final rawSites = ctxMap['sites'];
 
-    // Qalqalah
-    final qalParsed = _parseBinaryTauBlock(
-      ctxMap['qalqalah'] ?? (rawSites is Map ? rawSites['qalqalah'] : null),
-    );
-
-    final int? rawChunkMs =
-        chunkMs ?? (ctxMap['chunk_ms'] is num ? (ctxMap['chunk_ms'] as num).toInt() : null);
+    // Qalqalah sits directly under contexts.<ctx>.qalqalah (not under sites).
+    final qalParsed = _parseQalqalahBlock(ctxMap['qalqalah']);
 
     return CalibrationProfile(
       modelId: modelId,
       contextId: chosenCtx,
-      chunkMs: (rawChunkMs != null && rawChunkMs > 0)
-          ? rawChunkMs
-          : parseChunkMs(chosenCtx),
       defaultPreset: defaultPreset,
       qalqalahTau: qalParsed.tau,
       qalqalahPresetTau: qalParsed.presetTau,
     );
   }
 
-  static ({bool enabled, double? tau, Map<String, double> presetTau})
-      _parseBinaryTauBlock(Object? raw) {
-    if (raw is! Map) {
-      return (enabled: false, tau: null, presetTau: const {});
+  static ({double? tau, Map<String, double> presetTau}) _parseQalqalahBlock(
+    Object? raw,
+  ) {
+    if (raw is! Map || raw['status'] == 'off') {
+      return (tau: null, presetTau: const {});
     }
-    final status = raw['status'] as String?;
-    final bool enabled = status == null || status != 'off';
     final double? tau = raw['tau'] is num ? (raw['tau'] as num).toDouble() : null;
     final Map<String, double> presetTau = {};
-    final pMap = raw['preset_tau'] ?? raw['thresholds'];
+    final pMap = raw['preset_tau'];
     if (pMap is Map) {
       for (final e in pMap.entries) {
         if (e.key is String && e.value is num) {
@@ -130,7 +104,6 @@ class CalibrationProfile {
       }
     }
     return (
-      enabled: enabled,
       tau: tau,
       presetTau: Map.unmodifiable(presetTau),
     );
@@ -142,7 +115,6 @@ class CalibrationProfile {
       other is CalibrationProfile &&
           modelId == other.modelId &&
           contextId == other.contextId &&
-          chunkMs == other.chunkMs &&
           defaultPreset == other.defaultPreset &&
           qalqalahTau == other.qalqalahTau &&
           _mapEq(qalqalahPresetTau, other.qalqalahPresetTau);
@@ -151,7 +123,6 @@ class CalibrationProfile {
   int get hashCode => Object.hash(
         modelId,
         contextId,
-        chunkMs,
         defaultPreset,
         qalqalahTau,
         Object.hashAllUnordered(

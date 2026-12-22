@@ -81,8 +81,7 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
   QuranScorer? _scorer;
   VoiceSearchController? _voiceSearch;
   StreamSubscription<TajweedEvent>? _binderEventSub;
-  StreamSubscription<WordMatchedEvent>? _wordSub;
-  StreamSubscription<AutoReanchorEvent>? _reanchorSub;
+  StreamSubscription<RecitationEvent>? _eventSub;
 
   final TextEditingController _apiKeyController = TextEditingController();
   bool _isInitializingEngine = false;
@@ -100,8 +99,12 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
   int _activeAyah = 1;
   int _activeWordIndex = 0;
 
-  // Word Evaluation State Tracking: key "$surah:$ayah:$wordIndex" -> verdict
+  // Word Evaluation State Tracking:
+  // - _wordVerdicts keyed by "$surah:$ayah:$wordIndex" for fast UI rendering
+  // - _wordGenerations / _wordRevisions keyed by global surah wordId
   final Map<String, WordEvaluationVerdict> _wordVerdicts = {};
+  final Map<int, int> _wordGenerations = {};
+  final Map<int, int> _wordRevisions = {};
   final List<SessionMistake> _sessionMistakes = [];
 
   final ScrollController _scrollController = ScrollController();
@@ -178,10 +181,8 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
 
       await _binderEventSub?.cancel();
       _binderEventSub = null;
-      await _wordSub?.cancel();
-      _wordSub = null;
-      await _reanchorSub?.cancel();
-      _reanchorSub = null;
+      await _eventSub?.cancel();
+      _eventSub = null;
       await _session?.cancel().catchError((_) {});
       _session = null;
       await _binder?.dispose();
@@ -212,25 +213,33 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
       // non-blocking prefetch so newer server releases stage for next start.
       unawaited(client.prefetch().catchError((_) {}));
 
+      final calibration = TajweedTakeDecoder.resolveCalibrationProfile(model);
+      if (calibration == null) {
+        throw const QuranTarteelException(
+          QuranTarteelErrorCode.missingCalibrationThreshold,
+          'Loaded model has no valid calibration profile.',
+        );
+      }
+      final qalqalahTau = TajweedTakeDecoder.resolveValidatedQalqalahTau(model);
+      if (qalqalahTau == null) {
+        throw const QuranTarteelException(
+          QuranTarteelErrorCode.missingCalibrationThreshold,
+          'Loaded model has no valid Qalqalah calibration threshold.',
+        );
+      }
+
       final scorer = QuranScorer(
         repository: _repository,
         isTajweed: true,
         config: TrackerConfig(
           tajweed: TajweedConfig(
-            qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
+            qalqalahTau: qalqalahTau,
           ),
         ),
       );
       await scorer.initialize();
       scorer.setTargetAyah(_currentSurah, _activeAyah);
-      _wordSub = scorer.onWordEvaluated.listen(_onWordEvaluated);
-      _reanchorSub = scorer.onAutoReanchored.listen((event) {
-        if (!mounted) return;
-        setState(() {
-          _activeAyah = event.ayah;
-          _activeWordIndex = event.wordInAyah;
-        });
-      });
+      _eventSub = scorer.onEvent.listen(_onRecitationEvent);
 
       final binder = TajweedSessionBinder(
         vocab: model.tokens,
@@ -276,43 +285,90 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
     }
   }
 
-  void _onWordEvaluated(WordMatchedEvent event) {
+  void _onRecitationEvent(RecitationEvent event) {
     if (!mounted) return;
 
-    final s = event.surah > 0 ? event.surah : _currentSurah;
-    final a = event.ayah;
-    final wIdx = event.wordIndex;
-    final key = '$s:$a:$wIdx';
+    switch (event) {
+      case WordPlacementEvent():
+        final wordKey = _scorer?.keyOf(event.wordIndex, trackId: event.trackId);
+        if (wordKey == null) return;
+        setState(() {
+          _activeAyah = wordKey.ayah;
+          if (!event.isStructuralSkip) {
+            _activeWordIndex = wordKey.word;
+          }
+        });
+      case WordVerdictEvent():
+        final wordKey = _scorer?.keyOf(event.wordIndex, trackId: event.trackId);
+        if (wordKey == null) return;
+        final minGen = _wordGenerations[event.wordIndex] ?? 0;
+        final lastRev = _wordRevisions[event.wordIndex] ?? 0;
+        if (event.generation < minGen ||
+            (event.generation == minGen && event.revision <= lastRev)) {
+          return;
+        }
+        final s = wordKey.surah > 0 ? wordKey.surah : _currentSurah;
+        final a = wordKey.ayah;
+        final wIdx = wordKey.word - 1;
+        final key = '$s:$a:$wIdx';
+        final words = _quranWords[s]?[a];
+        final wordText = (words != null && wIdx >= 0 && wIdx < words.length)
+            ? words[wIdx]
+            : event.cleanAsr;
+        setState(() {
+          _wordGenerations[event.wordIndex] = event.generation;
+          _wordRevisions[event.wordIndex] = event.revision;
+          _wordVerdicts[key] = event.verdict;
+          _sessionMistakes.removeWhere(
+            (m) => m.surah == s && m.ayah == a && m.wordIndex == wIdx,
+          );
+          if (event.verdict == WordEvaluationVerdict.tajweedWarning ||
+              event.verdict == WordEvaluationVerdict.skipped) {
+            _sessionMistakes.add(SessionMistake(
+              surah: s,
+              ayah: a,
+              wordIndex: wIdx,
+              wordText: wordText,
+              verdict: event.verdict,
+              expectedPh: event.expectedPhonemes,
+              recognizedPh: event.cleanAsr,
+              tajweedErrors: event.tajweedErrors,
+              timestamp: DateTime.now(),
+            ));
+          }
+        });
+      case AutoReanchorEvent():
+        final wordKey =
+            _scorer?.keyOf(event.newWordIndex, trackId: event.trackId);
+        if (wordKey == null) return;
+        setState(() {
+          final targetWordIdx = wordKey.word - 1;
+          bool isInvalidated(int s, int a, int wIdx) =>
+              s == wordKey.surah &&
+              (a > wordKey.ayah ||
+                  (a == wordKey.ayah && wIdx >= targetWordIdx));
 
-    final words = _quranWords[s]?[a];
-    final wordText = (words != null && wIdx < words.length)
-        ? words[wIdx]
-        : event.cleanAsr;
-
-    setState(() {
-      _wordVerdicts[key] = event.verdict;
-      _activeAyah = a;
-
-      if (event.isRight) {
-        _activeWordIndex = wIdx + 1;
-      }
-
-      // Record any Tajweed slips or skipped words in the session mistakes list
-      if (event.verdict == WordEvaluationVerdict.tajweedWarning ||
-          event.verdict == WordEvaluationVerdict.skipped) {
-        _sessionMistakes.add(SessionMistake(
-          surah: s,
-          ayah: a,
-          wordIndex: wIdx,
-          wordText: wordText,
-          verdict: event.verdict,
-          expectedPh: event.expectedPhonemes,
-          recognizedPh: event.cleanAsr,
-          tajweedErrors: event.tajweedErrors,
-          timestamp: DateTime.now(),
-        ));
-      }
-    });
+          _wordVerdicts.removeWhere((k, _) {
+            final parts = k.split(':');
+            if (parts.length != 3) return false;
+            final s = int.tryParse(parts[0]);
+            final a = int.tryParse(parts[1]);
+            final wIdx = int.tryParse(parts[2]);
+            if (s == null || a == null || wIdx == null) return false;
+            return isInvalidated(s, a, wIdx);
+          });
+          _sessionMistakes.removeWhere(
+            (m) => isInvalidated(m.surah, m.ayah, m.wordIndex),
+          );
+          _wordRevisions.removeWhere((wId, _) => wId >= event.newWordIndex);
+          _wordGenerations.addAll(event.newGenerations);
+          _activeAyah = wordKey.ayah;
+          _activeWordIndex = targetWordIdx;
+        });
+      case AyahCompletedEvent():
+      case TrackCompletedEvent():
+        break;
+    }
   }
 
   void _switchSurah(int surah) {
@@ -322,6 +378,8 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
       _activeAyah = 1;
       _activeWordIndex = 0;
       _wordVerdicts.clear();
+      _wordGenerations.clear();
+      _wordRevisions.clear();
       _sessionMistakes.clear();
     });
     final scorer = _scorer;
@@ -664,8 +722,7 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
   void dispose() {
     _apiKeyController.dispose();
     _binderEventSub?.cancel();
-    _wordSub?.cancel();
-    _reanchorSub?.cancel();
+    _eventSub?.cancel();
     unawaited(_session?.cancel().catchError((_) {}));
     unawaited(_binder?.dispose());
     _voiceSearch?.dispose();
@@ -717,6 +774,8 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
             onPressed: () {
               setState(() {
                 _wordVerdicts.clear();
+                _wordGenerations.clear();
+                _wordRevisions.clear();
                 _sessionMistakes.clear();
                 _activeWordIndex = 0;
               });

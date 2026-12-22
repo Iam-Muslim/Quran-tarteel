@@ -1,9 +1,6 @@
 // lib/src/config.dart
 // Pure-Dart configuration models for DTW alignment, auto-reanchor, and Tajweed verification.
 
-import 'calibration.dart';
-import 'core_types.dart';
-
 enum RecitationSpeed {
   fast,
   normal,
@@ -38,12 +35,6 @@ enum RecitationSpeed {
         RecitationSpeed.normal => 4,
         RecitationSpeed.slow => 6,
       };
-
-  double get harakahBaseSeconds => switch (this) {
-        RecitationSpeed.fast => 0.12,
-        RecitationSpeed.normal => 0.15,
-        RecitationSpeed.slow => 0.18,
-      };
 }
 
 class TajweedConfig {
@@ -66,15 +57,6 @@ class TajweedConfig {
     this.checkPlainLetters = true,
     this.qalqalahTau,
   });
-
-  const TajweedConfig.none({this.qalqalahTau})
-      : checkMadd = false,
-        checkTashkeel = false,
-        checkGhunnah = false,
-        checkShaddah = false,
-        checkQalqalah = false,
-        checkLetterSwap = false,
-        checkPlainLetters = false;
 
   bool get isAnyCheckEnabled =>
       checkMadd ||
@@ -137,13 +119,11 @@ class TajweedConfig {
 /// Matching presets aligned with `MatchingStrictness`.
 ///
 /// Choose the preset that fits your reciter and grading goal:
-/// - [beginner] (easy): Best for **very fast recitation** and **weaker or
-///   non-native accents**. Widest edit tolerance.
 /// - [general] (normal — default): Best for **normal, everyday recitation**.
 ///   Balanced edit tolerance.
 /// - [strict]: Best for **professional or slow recitation**, or when **grading
-///   each word strictly**. Exact consonants required (`maxConsonantEdits: 0`),
-///   tight vowel tolerance, and no trailing consonant deletion.
+///   each word strictly**. Exact consonants required (`maxConsonantEdits: 0`)
+///   and tight vowel tolerance.
 ///
 /// Note: Keep [MatchingStrictness] separate from [RecitationSpeed] (`slow`,
 /// `normal`, `fast`), which controls Tajweed harakat duration thresholds.
@@ -154,90 +134,76 @@ enum MatchingStrictness {
 
   /// `general`: default balanced preset for normal, everyday recitation.
   general,
-
-  /// `beginner`: easy/forgiving preset for very fast recitation and weaker or non-native accents.
-  beginner,
 }
 
 class MatchingPolicy {
   final int maxConsonantEdits;
   final int maxVowelEdits;
-  final int maxSkipWords;
+
+  /// Maximum words to look ahead when matching after a skipped word.
+  /// Set to `0` to disable forward lookahead skipping.
+  final int maxLookaheadWords;
+
+  /// Maximum words to look back for local rewind to a skipped (red) word
+  /// or the green word immediately before it. Set to `0` to disable local
+  /// backward rewind without needing a separate boolean flag.
+  /// Recommended: set to `0` (disabled) unless your app specifically wants
+  /// automatic backward rewind on re-read words.
+  final int maxLookbackWords;
   final double vowelEditCost;
   final double vowelSubCost;
   final double longToShortCost;
   final double consonantEditCost;
   final double maxTotalCost;
-  final bool allowTrailingConsonantDeletion;
-  final bool capConsonantEditsByWordLength;
 
   const MatchingPolicy({
     this.maxConsonantEdits = 3,
     this.maxVowelEdits = 10,
-    this.maxSkipWords = 3,
+    this.maxLookaheadWords = 3,
+    this.maxLookbackWords = 8,
     this.vowelEditCost = 1.35,
-    this.vowelSubCost = 2.05,
+    this.vowelSubCost = 0.65,
     this.longToShortCost = 0.70,
     this.consonantEditCost = 2.25,
     this.maxTotalCost = 6.5,
-    this.allowTrailingConsonantDeletion = true,
-    this.capConsonantEditsByWordLength = true,
   });
 
   double get resolvedPrefixSkipPenalty => consonantEditCost * 0.5;
 
-  bool get isExactMatch => maxConsonantEdits == 0 && maxVowelEdits == 0;
-
-  /// Builds the DP matching policy aligned to the three presets:
+  /// Builds the DP matching policy for the given preset:
   /// - `strict`: professional/slow recitation or strict word grading (exact
   ///   consonants + tight vowel cap).
   /// - `general`: normal everyday recitation (balanced edits).
-  /// - `beginner`: very fast recitation or weaker accents (widest edit caps).
-  factory MatchingPolicy.fromCalibration(
-    CalibrationProfile profile, {
-    MatchingStrictness strictness = MatchingStrictness.general,
-  }) {
+  factory MatchingPolicy.fromStrictness(
+    MatchingStrictness strictness,
+  ) {
     const double l2s = 0.70;
     const double vEdit = 1.35;
-    const double vSub = 2.05;
+    const double vSub = 0.65;
     const double cEdit = 2.25;
 
     return switch (strictness) {
       MatchingStrictness.strict => const MatchingPolicy(
           maxConsonantEdits: 0,
           maxVowelEdits: 2,
-          maxSkipWords: 3,
+          maxLookaheadWords: 3,
+          maxLookbackWords: 8,
           vowelEditCost: vEdit,
           vowelSubCost: vSub,
           longToShortCost: l2s,
           consonantEditCost: cEdit,
           maxTotalCost: 2.5,
-          allowTrailingConsonantDeletion: false,
-          capConsonantEditsByWordLength: true,
         ),
       MatchingStrictness.general => const MatchingPolicy(
           maxConsonantEdits: 3,
           maxVowelEdits: 10,
-          maxSkipWords: 3,
+          maxLookaheadWords: 3,
+          maxLookbackWords: 8,
           vowelEditCost: vEdit,
           vowelSubCost: vSub,
           longToShortCost: l2s,
           consonantEditCost: cEdit,
           maxTotalCost: 6.5,
-          allowTrailingConsonantDeletion: true,
-          capConsonantEditsByWordLength: true,
-        ),
-      MatchingStrictness.beginner => const MatchingPolicy(
-          maxConsonantEdits: 4,
-          maxVowelEdits: 14,
-          maxSkipWords: 3,
-          vowelEditCost: vEdit,
-          vowelSubCost: vSub,
-          longToShortCost: l2s,
-          consonantEditCost: cEdit,
-          maxTotalCost: 9.0,
-          allowTrailingConsonantDeletion: true,
-          capConsonantEditsByWordLength: false,
         ),
     };
   }
@@ -249,28 +215,25 @@ class MatchingPolicy {
           runtimeType == other.runtimeType &&
           maxConsonantEdits == other.maxConsonantEdits &&
           maxVowelEdits == other.maxVowelEdits &&
-          maxSkipWords == other.maxSkipWords &&
+          maxLookaheadWords == other.maxLookaheadWords &&
+          maxLookbackWords == other.maxLookbackWords &&
           vowelEditCost == other.vowelEditCost &&
           vowelSubCost == other.vowelSubCost &&
           longToShortCost == other.longToShortCost &&
           consonantEditCost == other.consonantEditCost &&
-          maxTotalCost == other.maxTotalCost &&
-          allowTrailingConsonantDeletion ==
-              other.allowTrailingConsonantDeletion &&
-          capConsonantEditsByWordLength == other.capConsonantEditsByWordLength;
+          maxTotalCost == other.maxTotalCost;
 
   @override
   int get hashCode => Object.hash(
         maxConsonantEdits,
         maxVowelEdits,
-        maxSkipWords,
+        maxLookaheadWords,
+        maxLookbackWords,
         vowelEditCost,
         vowelSubCost,
         longToShortCost,
         consonantEditCost,
         maxTotalCost,
-        allowTrailingConsonantDeletion,
-        capConsonantEditsByWordLength,
       );
 }
 
@@ -283,6 +246,7 @@ class ReanchorPolicy {
   final int tailQueryMaxLen;
   final int ambiguityWordGap;
   final int ambiguityDistGap;
+  final bool allowBackward;
 
   const ReanchorPolicy({
     this.minQueryLen = 8,
@@ -293,6 +257,7 @@ class ReanchorPolicy {
     this.tailQueryMaxLen = 28,
     this.ambiguityWordGap = 2,
     this.ambiguityDistGap = 3,
+    this.allowBackward = true,
   });
 
   @override
@@ -307,7 +272,8 @@ class ReanchorPolicy {
           frontQueryMaxLen == other.frontQueryMaxLen &&
           tailQueryMaxLen == other.tailQueryMaxLen &&
           ambiguityWordGap == other.ambiguityWordGap &&
-          ambiguityDistGap == other.ambiguityDistGap;
+          ambiguityDistGap == other.ambiguityDistGap &&
+          allowBackward == other.allowBackward;
 
   @override
   int get hashCode => Object.hash(
@@ -319,6 +285,7 @@ class ReanchorPolicy {
         tailQueryMaxLen,
         ambiguityWordGap,
         ambiguityDistGap,
+        allowBackward,
       );
 }
 
@@ -328,7 +295,6 @@ class TrackerConfig {
   final RecitationSpeed recitationSpeed;
   final MatchingStrictness matchingStrictness;
   final MatchingPolicy? _policy;
-  final CalibrationProfile? calibration;
   final bool enableAutoReanchor;
   final int reanchorStallThreshold;
   final ReanchorPolicy reanchor;
@@ -339,7 +305,6 @@ class TrackerConfig {
     this.recitationSpeed = RecitationSpeed.normal,
     this.matchingStrictness = MatchingStrictness.general,
     MatchingPolicy? policy,
-    this.calibration,
     this.enableAutoReanchor = false,
     this.reanchorStallThreshold = defaultReanchorStallThreshold,
     this.reanchor = const ReanchorPolicy(),
@@ -349,59 +314,13 @@ class TrackerConfig {
 
   MatchingPolicy get policy {
     if (_policy != null) return _policy;
-    if (calibration == null) {
-      throw const QuranTarteelException(
-        QuranTarteelErrorCode.missingCalibrationThreshold,
-        'CalibrationProfile is required to build MatchingPolicy',
-      );
-    }
-    return MatchingPolicy.fromCalibration(
-      calibration!,
-      strictness: matchingStrictness,
-    );
+    return MatchingPolicy.fromStrictness(matchingStrictness);
   }
-
-  /// Dynamic tail-wait duration derived directly from model chunk timing.
-  double get trailingWaitSeconds {
-    final double? wait = calibration?.derivedTrailingWaitSeconds;
-    if (wait == null) {
-      throw const QuranTarteelException(
-        QuranTarteelErrorCode.missingCalibrationThreshold,
-        'CalibrationProfile chunkMs is required to derive trailingWaitSeconds',
-      );
-    }
-    return wait;
-  }
-
-  /// Strict preset for **professional or slow recitation**, or when **grading
-  /// each word strictly** (exact consonants, tight vowel cap).
-  factory TrackerConfig.strict({
-    RecitationSpeed speed = RecitationSpeed.normal,
-    MatchingPolicy? policy,
-    CalibrationProfile? calibration,
-    bool enableAutoReanchor = false,
-    int reanchorStallThreshold = defaultReanchorStallThreshold,
-    ReanchorPolicy reanchor = const ReanchorPolicy(),
-    TajweedConfig tajweed = const TajweedConfig(),
-    bool enableDebugLogs = false,
-  }) =>
-      TrackerConfig(
-        recitationSpeed: speed,
-        matchingStrictness: MatchingStrictness.strict,
-        policy: policy,
-        calibration: calibration,
-        enableAutoReanchor: enableAutoReanchor,
-        reanchorStallThreshold: reanchorStallThreshold,
-        reanchor: reanchor,
-        tajweed: tajweed,
-        enableDebugLogs: enableDebugLogs,
-      );
 
   /// Default balanced preset for **normal, everyday recitation**.
   factory TrackerConfig.general({
     RecitationSpeed speed = RecitationSpeed.normal,
     MatchingPolicy? policy,
-    CalibrationProfile? calibration,
     bool enableAutoReanchor = false,
     int reanchorStallThreshold = defaultReanchorStallThreshold,
     ReanchorPolicy reanchor = const ReanchorPolicy(),
@@ -412,31 +331,6 @@ class TrackerConfig {
         recitationSpeed: speed,
         matchingStrictness: MatchingStrictness.general,
         policy: policy,
-        calibration: calibration,
-        enableAutoReanchor: enableAutoReanchor,
-        reanchorStallThreshold: reanchorStallThreshold,
-        reanchor: reanchor,
-        tajweed: tajweed,
-        enableDebugLogs: enableDebugLogs,
-      );
-
-  /// Forgiving (easy) preset for **very fast recitation** and **weaker or
-  /// non-native accents** (widest edit caps).
-  factory TrackerConfig.beginner({
-    RecitationSpeed speed = RecitationSpeed.normal,
-    MatchingPolicy? policy,
-    CalibrationProfile? calibration,
-    bool enableAutoReanchor = false,
-    int reanchorStallThreshold = defaultReanchorStallThreshold,
-    ReanchorPolicy reanchor = const ReanchorPolicy(),
-    TajweedConfig tajweed = const TajweedConfig(),
-    bool enableDebugLogs = false,
-  }) =>
-      TrackerConfig(
-        recitationSpeed: speed,
-        matchingStrictness: MatchingStrictness.beginner,
-        policy: policy,
-        calibration: calibration,
         enableAutoReanchor: enableAutoReanchor,
         reanchorStallThreshold: reanchorStallThreshold,
         reanchor: reanchor,
@@ -448,7 +342,6 @@ class TrackerConfig {
     RecitationSpeed? recitationSpeed,
     MatchingStrictness? matchingStrictness,
     MatchingPolicy? policy,
-    CalibrationProfile? calibration,
     bool? enableAutoReanchor,
     int? reanchorStallThreshold,
     ReanchorPolicy? reanchor,
@@ -459,7 +352,6 @@ class TrackerConfig {
       recitationSpeed: recitationSpeed ?? this.recitationSpeed,
       matchingStrictness: matchingStrictness ?? this.matchingStrictness,
       policy: policy ?? _policy,
-      calibration: calibration ?? this.calibration,
       enableAutoReanchor: enableAutoReanchor ?? this.enableAutoReanchor,
       reanchorStallThreshold:
           reanchorStallThreshold ?? this.reanchorStallThreshold,
@@ -477,7 +369,6 @@ class TrackerConfig {
           recitationSpeed == other.recitationSpeed &&
           matchingStrictness == other.matchingStrictness &&
           _policy == other._policy &&
-          calibration == other.calibration &&
           enableAutoReanchor == other.enableAutoReanchor &&
           reanchorStallThreshold == other.reanchorStallThreshold &&
           reanchor == other.reanchor &&
@@ -489,7 +380,6 @@ class TrackerConfig {
         recitationSpeed,
         matchingStrictness,
         _policy,
-        calibration,
         enableAutoReanchor,
         reanchorStallThreshold,
         reanchor,

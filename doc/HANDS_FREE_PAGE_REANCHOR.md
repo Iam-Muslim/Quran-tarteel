@@ -7,10 +7,10 @@ This guide shows Flutter developers and AI coding agents how to wire **hands-fre
 ## Integration Contract (TL;DR for Developers & AI Agents)
 
 1. **`quran_tarteel` has no Mushaf page numbers.** `QuranVerse` stores `surah`, `ayah`, and phoneme/Tajweed data only—never page numbers—because page layouts vary across Mushafs (Madani 604-page, IndoPak, Warsh, Qalun, etc.). Keep the `page -> Set<(int surah, int ayah)>` index in the **host app**, and pass it via `ayahFilter: (surah, ayah) => ...` on `VoiceSearchController.processRealtime(...)` and `VoiceSearchController.stopSearch(...)`.
-2. **Do not modify `AutoReanchorFinder` (`TrackerConfig.enableAutoReanchor`) for page entry.** `AutoReanchorFinder` only scans **strictly forward** inside the **currently targeted Surah** after `targetWordCursor`. Use scoped `VoiceSearchController` to **discover or switch** the active `(surah, ayah, word)` anchor on a page, then hand off into `QuranScorer`.
+2. **Do not modify `AutoReanchorFinder` (`TrackerConfig.enableAutoReanchor`) for page entry.** `AutoReanchorFinder` only scans inside the **currently targeted Surah** (bidirectional by default; strictly forward when `ReanchorPolicy.allowBackward` is `false`). Use scoped `VoiceSearchController` to **discover or switch** the active `(surah, ayah, word)` anchor on a page, then hand off into `QuranScorer`.
 3. **Lower `minLength` only on finalization when page-scoped.** Keep `processRealtime` at its default `minLength: 6` while the user is still speaking to avoid false locks on noise, and use `stopSearch(..., ayahFilter: ..., minLength: 2)` when finalizing short utterances (such as Fawatih / Muqatta'at or short last verses).
 4. **Reset on every page turn.** Call `voiceSearch.clear()` (or `await voiceSearch.startSearch()`) whenever the active Mushaf page changes so in-flight or queued queries from the previous page are discarded (`_sessionEpoch`).
-5. **Preserve anchor consistency on multi-ayah spans.** When `AyahSearchMatch.isMultiAyah` is `true`, `m.startWordIdx` can belong to `m.startAyah` (or the preceding Surah if a span straddles a Surah boundary). Always anchor with `!m.isMultiAyah ? m.startWordIdx : m.wordIdx` (or `scorer.setTargetAyah(m.surah, m.startAyah)`).
+5. **Preserve anchor consistency on multi-ayah spans.** When `m.startAyah != m.endAyah` (a span crossing an ayah or Surah boundary), `m.startWordIdx` can belong to `m.startAyah` (or the preceding Surah). Always anchor with `m.startAyah == m.endAyah ? m.startWordIdx : m.wordIdx` (or `scorer.setTargetAyah(m.surah, m.startAyah)`).
 
 ---
 
@@ -20,7 +20,7 @@ This guide shows Flutter developers and AI coding agents how to wire **hands-fre
 | :--- | :--- | :--- |
 | **Host App (Mushaf UI / Controller)** | Current page state, `page -> {(surah, ayah)}` lookup, anchoring state (`searching` vs `tracking`), page swipe `clear()`, optional fallback policy | Layout-specific; decoupled from phoneme scoring |
 | **`VoiceSearchController` (Scoped)** | `ayahFilter` pre-ranking filter, normalized `minLength` gate, `ignorePrefixes` (Isti'adha / Basmala), `isUnique` gating | Resolves initial anchor, multi-Surah pages, backward page jumps, and short final verses across only the visible page |
-| **`QuranScorer` + `AutoReanchorFinder`** | Word-by-word DTW (`WordMatchedEvent`), Tajweed verification (`WordTajweedRule`), small skips (`maxSkipWords`), and in-Surah forward stall recovery (`AutoReanchorEvent`) | High-accuracy streaming evaluation once locked onto a Surah cursor |
+| **`QuranScorer` + `AutoReanchorFinder`** | Word-by-word DTW (`WordPlacementEvent` / `WordVerdictEvent`), Tajweed verification (`WordTajweedRule`), small skips (`maxLookaheadWords`), and in-Surah stall recovery (`AutoReanchorEvent`) | High-accuracy streaming evaluation once locked onto a Surah cursor |
 
 ---
 
@@ -159,7 +159,7 @@ void _anchorScorerFromMatch(
   TranscriptionResult? replayTranscript,
 ) {
   isAnchored = true;
-  if (m.isMultiAyah) {
+  if (m.startAyah != m.endAyah) {
     // Span crossed an ayah or surah boundary: use midpoint (surah, ayah, wordIdx)
     scorer.setTargetWord(
       surah: m.surah,
@@ -226,7 +226,7 @@ Future<void> stopHandsFree(TajweedSession session, int sessionEpoch) async {
 | **Same ayah exists on another page** | `ayahFilter` removes off-page matches before `isUnique` runs, so the active page resolves cleanly. |
 | **Two similar ayahs (Mutashabihat) start the same way on the *same* page** | Both remain inside `ayahFilter`, so `isUnique` stays `false` during the shared prefix. `processRealtime` keeps listening (`null` return, while `onSearchResult` / `currentResult` holds `candidates`) until the reciter crosses the diverging word and `isUnique` flips to `true`. |
 | **Multi-Surah pages (e.g., Juz 'Amma)** | Include every `(surah, ayah)` on the page in `ayahFilter`. Unlike `AutoReanchorFinder` (which only scans the single active Surah), scoped `VoiceSearchController` searches all Surahs on the page in one pass. |
-| **Reciter jumps backward on the same page or switches Surahs while already anchored** | `AutoReanchorFinder` only scans strictly forward in the current Surah. If `QuranScorer` emits no `WordMatchedEvent` progress while new ASR text keeps growing (app-side stall timer/char delta), pause/re-enter searching mode (`isAnchored = false`, `voiceSearch.startSearch()`) on the tail of the recent transcript with `ayahFilter`. |
+| **Reciter jumps backward on the same page or switches Surahs while already anchored** | `AutoReanchorFinder` only scans within the current Surah (bidirectional by default, or forward-only when `allowBackward: false`). If `QuranScorer` emits no `WordPlacementEvent` progress while new ASR text keeps growing (app-side stall timer/char delta), pause/re-enter searching mode (`isAnchored = false`, `voiceSearch.startSearch()`) on the tail of the recent transcript with `ayahFilter`. |
 | **Short opening letters (Fawatih) or quick stop on a 1-word ayah end** | Keep `processRealtime` at `minLength >= 6` while streaming so noise doesn't misfire; pass `minLength: 2` (with `ayahFilter` active) on `stopSearch(...)`. Avoid `minLength < 4` on **unfiltered** 6,236-ayah global searches. |
 | **Reciter starts with Isti'adha or Basmalah** | Pass phonetic Isti'adha / Basmala strings in `VoiceSearchController(ignorePrefixes: ...)` (normalized once at `preloadIndex()`). |
 | **User swipes to another page** | Call `voiceSearch.clear()` immediately so any queued `_queuedText` / `_queuedAyahFilter` or in-flight search from the old page (`_sessionEpoch`) is aborted. |

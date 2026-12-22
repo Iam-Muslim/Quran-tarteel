@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import '../config.dart';
 import '../core_types.dart';
+import '../reference/words_phonemes_loader.dart';
 import '../tajweed/tajweed_types.dart';
 
 class WordMatchResult {
@@ -29,6 +30,12 @@ class WordMatchResult {
     required this.trace,
   });
 }
+
+typedef _EvalOutcome = ({
+  WordMatchResult? match,
+  String? rejectReason,
+  int skippedCons,
+});
 
 /// DP word-level matcher implementing free prefix skip and 3 weighted edit
 /// classes (substitute, delete, insert) over consonant and vowel phoneme tokens.
@@ -66,10 +73,8 @@ class QuranDictationMatcher {
     bool isTajweed = false,
     bool strictSkip = false,
     bool isFinal = false,
-    double tailSilenceSeconds = 0.0,
+    bool speech = false,
     List<TokenNeuralAcoustics>? asrAcoustics,
-    MatchingPolicy? resolvedPolicy,
-    double? resolvedTrailingWaitSeconds,
   }) {
     lastRejectReason = null;
 
@@ -81,9 +86,7 @@ class QuranDictationMatcher {
       return null;
     }
 
-    final policy = resolvedPolicy ?? config.policy;
-    final trailingWait =
-        resolvedTrailingWaitSeconds ?? config.trailingWaitSeconds;
+    final policy = config.policy;
 
     int refCons = 0;
     for (int j = refStart; j < refStart + n; j++) {
@@ -125,23 +128,16 @@ class QuranDictationMatcher {
       return null;
     }
 
-    // Prefer lowest cost; break exact ties by direct match/sub at endI (keeps
-    // full Madd runs), then shortest endI.
+    // Prefer lowest cost, then shortest endI so exact cost ties (e.g. deleting
+    // a dropped final consonant vs substituting the next word's first
+    // consonant) never steal from the coming word.
     candidates.sort((a, b) {
       final double diff = a.cost - b.cost;
       if (diff.abs() > 1e-9) return diff < 0 ? -1 : 1;
-      final bool aSub = _bt[a.endI * stride + n] == _btSub;
-      final bool bSub = _bt[b.endI * stride + n] == _btSub;
-      if (aSub != bSub) return aSub ? -1 : 1;
       return a.endI.compareTo(b.endI);
     });
 
-    ({
-      WordMatchResult? match,
-      String? rejectReason,
-      int skippedCons,
-      int consEdits,
-    }) evalCandidate(int idx) => _evaluateCandidate(
+    _EvalOutcome evalCandidate(int idx) => _evaluateCandidate(
           endI: candidates[idx].endI,
           cost: candidates[idx].cost,
           stride: stride,
@@ -155,10 +151,9 @@ class QuranDictationMatcher {
           fullPhonemes: fullPhonemes,
           refStart: refStart,
           policy: policy,
-          trailingWaitSeconds: trailingWait,
           strictSkip: strictSkip,
           isFinal: isFinal,
-          tailSilenceSeconds: tailSilenceSeconds,
+          speech: speech,
           keepTrace: isTajweed,
         );
 
@@ -176,6 +171,13 @@ class QuranDictationMatcher {
       final res = evalCandidate(k);
       if (res.match == null) {
         firstReject ??= res.rejectReason;
+        // Never fall back to a shorter, worse-cost candidate that drops the
+        // consonant the reciter just spoke just to bypass waitingTrailingPhoneme.
+        if (bestMatch == null &&
+            res.rejectReason == 'waitingTrailingPhoneme') {
+          lastRejectReason = res.rejectReason;
+          return null;
+        }
         continue;
       }
       if (res.skippedCons == 0 && bestMatch == null) {
@@ -356,12 +358,7 @@ class QuranDictationMatcher {
     return stopAtRow;
   }
 
-  ({
-    WordMatchResult? match,
-    String? rejectReason,
-    int skippedCons,
-    int consEdits,
-  }) _evaluateCandidate({
+  _EvalOutcome _evaluateCandidate({
     required int endI,
     required double cost,
     required int stride,
@@ -375,10 +372,9 @@ class QuranDictationMatcher {
     required String fullPhonemes,
     required int refStart,
     required MatchingPolicy policy,
-    required double trailingWaitSeconds,
     required bool strictSkip,
     required bool isFinal,
-    double tailSilenceSeconds = 0.0,
+    bool speech = false,
     required bool keepTrace,
   }) {
     int ci = endI;
@@ -392,8 +388,7 @@ class QuranDictationMatcher {
     int vowelEdits = 0;
     bool hasInvalidSub = false;
     bool seenMatchedCons = false;
-    bool hasDeletedTrailingCons = false;
-    bool hasDeletedTrailingVowel = false;
+    bool hasDeletedTrailing = false;
 
     while (cj > 0) {
       final int gRef = refStart + cj - 1;
@@ -437,11 +432,7 @@ class QuranDictationMatcher {
         cj--;
       } else if (op == _btDel) {
         if (!seenMatchedCons) {
-          if (isVowel) {
-            hasDeletedTrailingVowel = true;
-          } else {
-            hasDeletedTrailingCons = true;
-          }
+          hasDeletedTrailing = true;
         }
         if (!isVowel) {
           consEdits++;
@@ -471,16 +462,10 @@ class QuranDictationMatcher {
       asrOffset,
       asrOffset + matchStart,
     );
-    ({
-      WordMatchResult? match,
-      String? rejectReason,
-      int skippedCons,
-      int consEdits,
-    }) reject(String reason) => (
+    _EvalOutcome reject(String reason) => (
           match: null,
           rejectReason: reason,
           skippedCons: skippedConsCount,
-          consEdits: consEdits,
         );
 
     if (hasInvalidSub) return reject('invalidSub');
@@ -488,9 +473,6 @@ class QuranDictationMatcher {
       return reject(
         'cost(${cost.toStringAsFixed(2)}>${policy.maxTotalCost.toStringAsFixed(2)})',
       );
-    }
-    if (policy.isExactMatch && (consEdits > 0 || vowelEdits > 0)) {
-      return reject('exactMismatch');
     }
     if (vowelEdits > policy.maxVowelEdits) {
       return reject('vowelEdits($vowelEdits>${policy.maxVowelEdits})');
@@ -505,17 +487,7 @@ class QuranDictationMatcher {
         asrOffset + endI,
         effectiveAsrEnd,
       );
-      if (consumedAllAsr &&
-          !isFinal &&
-          hasDeletedTrailingCons &&
-          (!policy.allowTrailingConsonantDeletion ||
-              tailSilenceSeconds < trailingWaitSeconds)) {
-        return reject('waitingTrailingConsonant');
-      }
-      if (consumedAllAsr &&
-          !isFinal &&
-          hasDeletedTrailingVowel &&
-          tailSilenceSeconds < trailingWaitSeconds) {
+      if (consumedAllAsr && !isFinal && hasDeletedTrailing && speech) {
         return reject('waitingTrailingPhoneme');
       }
 
@@ -528,22 +500,18 @@ class QuranDictationMatcher {
         }
       } else {
         final int consSubDel = consEdits - consInserted;
-        final int maxConsSubDel = policy.capConsonantEditsByWordLength
-            ? min(
-                policy.maxConsonantEdits,
-                refCons <= 2
-                    ? (consDeleted == 0 && skippedConsCount == 0 && refCons == 2
-                        ? 1
-                        : 0)
-                    : refCons ~/ 2,
-              )
-            : min(policy.maxConsonantEdits, refCons - 1);
+        final int maxConsSubDel = min(
+          policy.maxConsonantEdits,
+          refCons <= 2
+              ? (consDeleted == 0 && skippedConsCount == 0 && refCons == 2
+                  ? 1
+                  : 0)
+              : refCons ~/ 2,
+        );
         if (consSubDel > maxConsSubDel) {
           return reject('consEdits($consSubDel>$maxConsSubDel)');
         }
-        final int maxConsIns = policy.capConsonantEditsByWordLength
-            ? min(2, policy.maxConsonantEdits)
-            : policy.maxConsonantEdits;
+        final int maxConsIns = min(2, policy.maxConsonantEdits);
         if (consInserted > maxConsIns) {
           return reject('consIns($consInserted>$maxConsIns)');
         }
@@ -575,22 +543,23 @@ class QuranDictationMatcher {
       ),
       rejectReason: null,
       skippedCons: skippedConsCount,
-      consEdits: consEdits,
     );
   }
 }
 
 class VariantMatchResult {
   final WordMatchResult result;
-  final bool frontierIsNonCanonicalVariant;
+  final int variantIndex;
   final String? variantForm;
   final List<int>? variantClasses;
+  final List<WordTajweedRule>? variantRules;
 
   const VariantMatchResult({
     required this.result,
-    required this.frontierIsNonCanonicalVariant,
+    this.variantIndex = -1,
     required this.variantForm,
     required this.variantClasses,
+    required this.variantRules,
   });
 }
 
@@ -598,8 +567,7 @@ class VariantWordMatcher {
   static VariantMatchResult? matchWithForms({
     required QuranDictationMatcher matcher,
     required String fullPhonemes,
-    required List<int>? surahCharRuleClasses,
-    required List<List<String>>? surahWordForms,
+    required List<List<ComposedWord>>? wordForms,
     required TrackerConfig config,
     required bool isTajweed,
     required int wordIndex,
@@ -612,21 +580,12 @@ class VariantWordMatcher {
     int? asrEnd,
     bool strictSkip = false,
     bool isFinal = false,
-    double tailSilenceSeconds = 0.0,
-    MatchingPolicy? resolvedPolicy,
-    double? resolvedTrailingWaitSeconds,
+    bool speech = false,
   }) {
-    final policy = resolvedPolicy ?? config.policy;
-    final trailingWait =
-        resolvedTrailingWaitSeconds ?? config.trailingWaitSeconds;
-    final String canonical = fullPhonemes.substring(
-      refStart,
-      min(refEnd, fullPhonemes.length),
-    );
-    final List<String> alts =
-        (surahWordForms != null && wordIndex < surahWordForms.length)
-            ? surahWordForms[wordIndex]
-            : const <String>[];
+    final List<ComposedWord> alts =
+        (wordForms != null && wordIndex < wordForms.length)
+            ? wordForms[wordIndex]
+            : const <ComposedWord>[];
 
     final WordMatchResult? primary = matcher.matchWord(
       asrText: asrText,
@@ -641,185 +600,89 @@ class VariantWordMatcher {
       asrAcoustics: asrAcoustics,
       strictSkip: strictSkip,
       isFinal: isFinal,
-      tailSilenceSeconds: tailSilenceSeconds,
-      resolvedPolicy: policy,
-      resolvedTrailingWaitSeconds: trailingWait,
+      speech: speech,
     );
-    final String? primaryReject = matcher.lastRejectReason;
-    final bool primaryWaitingTrailing =
-        primary == null &&
-        (primaryReject == 'waitingTrailingPhoneme' ||
-            primaryReject == 'waitingTrailingConsonant');
+
+    if (primary == null &&
+        matcher.lastRejectReason == 'waitingTrailingPhoneme') {
+      return null;
+    }
 
     if (alts.isEmpty) {
       if (primary == null) return null;
       return VariantMatchResult(
         result: primary,
-        frontierIsNonCanonicalVariant: false,
         variantForm: null,
         variantClasses: null,
+        variantRules: null,
       );
     }
 
-    final int effectiveEnd = min(asrEnd ?? asrText.length, asrText.length);
-    final int remainingLen = effectiveEnd - asrOffset;
-    final bool canonicalPerfect =
-        primary != null && primary.pathCost <= 1e-6 && primary.matchStart == 0;
-    if (canonicalPerfect && primary.tokensConsumed >= remainingLen) {
-      return VariantMatchResult(
-        result: primary,
-        frontierIsNonCanonicalVariant: false,
-        variantForm: null,
-        variantClasses: null,
-      );
-    }
-
-    final int canonConsCount = PhoneticSymbols.countConsonants(canonical);
     WordMatchResult? bestRes = primary;
-    String bestForm = canonical;
-    bool bestIsCanonical = true;
-    int bestMatchStart = primary?.matchStart ?? 0;
+    int bestAltIndex = -1;
+    ComposedWord? bestAlt;
 
-    for (final alt in alts) {
-      if (canonicalPerfect && alt.length <= canonical.length) continue;
-
+    for (int i = 0; i < alts.length; i++) {
+      final alt = alts[i];
+      final String altPhoneme = alt.phoneme;
       final altRes = matcher.matchWord(
         asrText: asrText,
         asrTimestamps: asrTimestamps,
         asrOffset: asrOffset,
         asrEnd: asrEnd,
-        fullPhonemes: alt,
+        fullPhonemes: altPhoneme,
         refStart: 0,
-        refEnd: alt.length,
+        refEnd: altPhoneme.length,
         config: config,
         isTajweed: isTajweed,
         asrAcoustics: asrAcoustics,
         strictSkip: strictSkip,
         isFinal: isFinal,
-        tailSilenceSeconds: tailSilenceSeconds,
-        resolvedPolicy: policy,
-        resolvedTrailingWaitSeconds: trailingWait,
+        speech: speech,
       );
       if (altRes == null || altRes.tokensConsumed <= 0) continue;
-      // Avoid extra-consonant forms extending right into w+1's initial letter
-      // when canonical already matched all consonants cleanly at the same/earlier start.
-      if (primary != null &&
-          primary.consEdits == 0 &&
-          PhoneticSymbols.countConsonants(alt) > canonConsCount &&
-          altRes.matchStart >= primary.matchStart) {
-        continue;
-      }
-      if (primaryWaitingTrailing &&
-          !isFinal &&
-          tailSilenceSeconds < trailingWait &&
+      if (bestRes != null &&
+          altRes.matchStart == bestRes.matchStart &&
+          altRes.tokensConsumed < bestRes.tokensConsumed &&
           !PhoneticSymbols.hasConsonant(
             asrText,
             asrOffset + altRes.tokensConsumed,
-            effectiveEnd,
+            asrOffset + bestRes.tokensConsumed,
           )) {
         continue;
       }
 
-      final double costDiff =
-          bestRes == null ? -1.0 : altRes.pathCost - bestRes.pathCost;
-      final bool better =
-          bestRes == null ||
-          costDiff < -0.02 ||
-          (costDiff.abs() <= 0.02 &&
-              (altRes.matchStart < bestMatchStart ||
-                  (altRes.matchStart == bestMatchStart &&
-                      altRes.tokensConsumed > bestRes.tokensConsumed)));
-      if (better) {
+      final bool isTie =
+          bestRes != null && (altRes.pathCost - bestRes.pathCost).abs() <= 1e-9;
+      final bool isBetterMatchStart = isTie &&
+          altRes.matchStart < bestRes.matchStart &&
+          altRes.tokensConsumed >= bestRes.tokensConsumed;
+      final bool isBetterVowelSuffix = isTie &&
+          altRes.matchStart == bestRes.matchStart &&
+          altRes.tokensConsumed > bestRes.tokensConsumed &&
+          !PhoneticSymbols.hasConsonant(
+            asrText,
+            asrOffset + bestRes.tokensConsumed,
+            asrOffset + altRes.tokensConsumed,
+          );
+      if (bestRes == null ||
+          altRes.pathCost < bestRes.pathCost - 1e-9 ||
+          isBetterMatchStart ||
+          isBetterVowelSuffix) {
         bestRes = altRes;
-        bestForm = alt;
-        bestIsCanonical = false;
-        bestMatchStart = altRes.matchStart;
+        bestAltIndex = i;
+        bestAlt = alt;
       }
     }
 
-    if (bestRes == null) {
-      if (primaryWaitingTrailing && primaryReject != null) {
-        matcher.lastRejectReason = primaryReject;
-      }
-      return null;
-    }
-
-    bool frontierIsVariant = false;
-    List<int>? variantClasses;
-    if (!bestIsCanonical && isTajweed) {
-      final mapped = mapVariantRuleClasses(
-        variant: bestForm,
-        canonical: canonical,
-        canonicalRefStart: refStart,
-        surahCharRuleClasses: surahCharRuleClasses,
-      );
-      variantClasses = mapped.classes;
-      if (bestRes.trace.isNotEmpty) {
-        for (int k = bestRes.trace.length - 1; k >= 0; k--) {
-          final a = bestRes.trace[k];
-          if (a.opType == AlignmentOp.match ||
-              a.opType == AlignmentOp.replace) {
-            frontierIsVariant = a.refIdx >= 0 &&
-                a.refIdx < bestForm.length &&
-                mapped.isVariantOnly[a.refIdx];
-            break;
-          }
-        }
-      }
-    }
+    if (bestRes == null) return null;
 
     return VariantMatchResult(
       result: bestRes,
-      frontierIsNonCanonicalVariant: frontierIsVariant,
-      variantForm: bestIsCanonical ? null : bestForm,
-      variantClasses: bestIsCanonical ? null : variantClasses,
+      variantIndex: bestAltIndex,
+      variantForm: bestAlt?.phoneme,
+      variantClasses: bestAlt?.charRuleClasses,
+      variantRules: bestAlt?.rules,
     );
-  }
-
-  static ({List<int> classes, List<bool> isVariantOnly}) mapVariantRuleClasses({
-    required String variant,
-    required String canonical,
-    required int canonicalRefStart,
-    required List<int>? surahCharRuleClasses,
-  }) {
-    final int m = variant.length;
-    final int n = canonical.length;
-    final classes = List<int>.filled(m, 0);
-    final isVariantOnly = List<bool>.filled(m, false);
-    if (m == 0 || n == 0) {
-      return (classes: classes, isVariantOnly: isVariantOnly);
-    }
-
-    final int stride = n + 1;
-    final lcs = List<int>.filled((m + 1) * stride, 0);
-    for (int i = m - 1; i >= 0; i--) {
-      for (int j = n - 1; j >= 0; j--) {
-        if (variant.codeUnitAt(i) == canonical.codeUnitAt(j)) {
-          lcs[i * stride + j] = 1 + lcs[(i + 1) * stride + j + 1];
-        } else {
-          final int d = lcs[(i + 1) * stride + j];
-          final int r = lcs[i * stride + j + 1];
-          lcs[i * stride + j] = d >= r ? d : r;
-        }
-      }
-    }
-
-    for (int i = 0, j = 0; i < m;) {
-      if (j < n && variant.codeUnitAt(i) == canonical.codeUnitAt(j)) {
-        final int absCanon = canonicalRefStart + j;
-        classes[i] = (surahCharRuleClasses != null &&
-                absCanon < surahCharRuleClasses.length)
-            ? surahCharRuleClasses[absCanon]
-            : 0;
-        i++;
-        j++;
-      } else if (j < n && lcs[(i + 1) * stride + j] < lcs[i * stride + j + 1]) {
-        j++;
-      } else {
-        isVariantOnly[i] = true;
-        i++;
-      }
-    }
-    return (classes: classes, isVariantOnly: isVariantOnly);
   }
 }

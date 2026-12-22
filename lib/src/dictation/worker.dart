@@ -14,31 +14,34 @@ enum WordEvaluationVerdict {
   skipped,
 }
 
+enum AyahCompletionReason {
+  nextAyahStarted,
+  streamFinal,
+}
+
 sealed class IsolateCommand {
   const IsolateCommand();
 }
 
-class SetSurahReferenceCommand extends IsolateCommand {
+/// Pure track-loading command consumed by [DictationSequencer].
+/// Contains no Surah/Ayah metadata — only flat word-indexed phonemes and rules.
+class LoadTrackCommand extends IsolateCommand {
+  final int trackId;
   final String fullPhonemes;
   final List<int> boundaries;
-  final int surahNumber;
-  final List<int> ayahs;
-  final List<int> wordsInAyah;
   final bool isTajweed;
-  final int startGlobalWord;
+  final int startWordIndex;
   final int targetEpoch;
   final List<List<WordTajweedRule>>? wordRules;
   final List<int>? charRuleClasses;
-  final List<List<String>>? wordForms;
+  final List<List<ComposedWord>>? wordForms;
 
-  const SetSurahReferenceCommand({
+  const LoadTrackCommand({
+    required this.trackId,
     required this.fullPhonemes,
     required this.boundaries,
-    required this.surahNumber,
-    this.ayahs = const [],
-    this.wordsInAyah = const [],
     this.isTajweed = false,
-    this.startGlobalWord = 0,
+    this.startWordIndex = 0,
     this.targetEpoch = 0,
     this.wordRules,
     this.charRuleClasses,
@@ -53,12 +56,13 @@ class SyncStreamCommand extends IsolateCommand {
   final List<double> timestamps;
   final bool isNewSegment;
   final bool isFinal;
+  final bool isEmptyStateUpdate;
   final List<TokenNeuralAcoustics> neuralAcoustics;
   final List<int>? charTokenIndices;
   final List<double>? tokenDurations;
   final List<double>? tokenStarts;
   final List<double>? tokenEnds;
-  final double tailSilenceSeconds;
+  final bool speech;
 
   const SyncStreamCommand({
     required this.asrText,
@@ -67,19 +71,20 @@ class SyncStreamCommand extends IsolateCommand {
     required this.timestamps,
     this.isNewSegment = false,
     this.isFinal = false,
+    this.isEmptyStateUpdate = false,
     this.neuralAcoustics = const [],
     this.charTokenIndices,
     this.tokenDurations,
     this.tokenStarts,
     this.tokenEnds,
-    this.tailSilenceSeconds = 0.0,
+    this.speech = false,
   });
 }
 
 class JumpToWordCommand extends IsolateCommand {
-  final int globalWordIndex;
+  final int wordIndex;
   final int targetEpoch;
-  const JumpToWordCommand({required this.globalWordIndex, this.targetEpoch = 0});
+  const JumpToWordCommand({required this.wordIndex, this.targetEpoch = 0});
 }
 
 class SetTajweedModeCommand extends IsolateCommand {
@@ -92,11 +97,6 @@ class UpdateTrackerConfigCommand extends IsolateCommand {
   const UpdateTrackerConfigCommand({required this.config});
 }
 
-class UpdateTajweedConfigCommand extends IsolateCommand {
-  final TajweedConfig tajweed;
-  const UpdateTajweedConfigCommand({required this.tajweed});
-}
-
 class StopIsolateCommand extends IsolateCommand {
   const StopIsolateCommand();
 }
@@ -105,65 +105,153 @@ sealed class IsolateEvent {
   const IsolateEvent();
 }
 
-class WordMatchedEvent extends IsolateEvent {
-  final int wordId;
-  final int surah;
-  final int ayah;
-  final int wordInAyah;
-  final WordEvaluationVerdict verdict;
-  final double score;
-  final String cleanAsr;
-  final String expectedPhonemes;
-  final List<ReciterError>? tajweedErrors;
-  final double startTimestamp;
-  final double endTimestamp;
+/// Internal signal emitted by [DictationSequencer] when a final segment
+/// finishes at [lastWordIndex] so [QuranScorer] can emit [AyahCompletedEvent].
+class StreamFinalizedEvent extends IsolateEvent {
+  final int trackId;
+  final int lastWordIndex;
+  final int eventSeq;
   final int targetEpoch;
 
-  const WordMatchedEvent({
-    required this.wordId,
-    this.surah = 0,
-    this.ayah = 0,
-    this.wordInAyah = 0,
-    this.verdict = WordEvaluationVerdict.correct,
-    this.score = 0.0,
-    required this.cleanAsr,
-    this.expectedPhonemes = '',
-    this.tajweedErrors,
-    this.startTimestamp = 0.0,
-    this.endTimestamp = 0.0,
-    this.targetEpoch = 0,
+  const StreamFinalizedEvent({
+    required this.trackId,
+    required this.lastWordIndex,
+    required this.eventSeq,
+    required this.targetEpoch,
   });
-
-  bool get isRight =>
-      verdict == WordEvaluationVerdict.correct ||
-      verdict == WordEvaluationVerdict.tajweedWarning;
-  int get packedWordKey => QuranCoordinate.packWordKey(surah, ayah, wordInAyah);
-  int get wordIndex => wordInAyah;
 }
 
-class AutoReanchorEvent extends IsolateEvent {
-  final int previousWordIndex;
-  final int newWordIndex;
-  final int surah;
-  final int ayah;
-  final int wordInAyah;
-  final int editDistance;
-  final int probeOffset;
+/// Ordered recitation events emitted by [DictationSequencer] (pure track
+/// indices, zero Surah/Ayah concepts) and forwarded directly by [QuranScorer].
+/// Resolve `wordIndex` / `newWordIndex` via
+/// `QuranScorer.keyOf(index, trackId: event.trackId)`.
+sealed class RecitationEvent extends IsolateEvent {
+  final int eventSeq;
   final int targetEpoch;
 
-  const AutoReanchorEvent({
-    required this.previousWordIndex,
-    required this.newWordIndex,
+  const RecitationEvent({
+    required this.eventSeq,
+    required this.targetEpoch,
+  });
+}
+
+/// Shared base for word-scoped recitation events carrying track-local [wordIndex].
+sealed class WordEvent extends RecitationEvent {
+  final int trackId;
+  final int wordIndex;
+  final int variantIndex;
+  final int generation;
+  final bool isStructuralSkip;
+  final String cleanAsr;
+  final String expectedPhonemes;
+
+  const WordEvent({
+    required this.trackId,
+    required this.wordIndex,
+    this.variantIndex = -1,
+    required this.generation,
+    required this.isStructuralSkip,
+    required this.cleanAsr,
+    required this.expectedPhonemes,
+    required super.eventSeq,
+    required super.targetEpoch,
+  });
+}
+
+/// Structural word placement that advances the active cursor without carrying
+/// a pronunciation or Tajweed verdict.
+class WordPlacementEvent extends WordEvent {
+  final double score;
+  final double startTimestamp;
+  final double endTimestamp;
+
+  const WordPlacementEvent({
+    required super.trackId,
+    required super.wordIndex,
+    super.variantIndex,
+    required super.generation,
+    required super.isStructuralSkip,
+    required this.score,
+    required super.cleanAsr,
+    required super.expectedPhonemes,
+    required this.startTimestamp,
+    required this.endTimestamp,
+    required super.eventSeq,
+    required super.targetEpoch,
+  });
+}
+
+/// Pronunciation/Tajweed verdict update for a placed word attempt.
+/// Never moves the cursor or triggers navigation.
+class WordVerdictEvent extends WordEvent {
+  final int revision;
+  final WordEvaluationVerdict verdict;
+  final List<ReciterError>? tajweedErrors;
+
+  const WordVerdictEvent({
+    required super.trackId,
+    required super.wordIndex,
+    super.variantIndex,
+    required super.generation,
+    required this.revision,
+    required super.isStructuralSkip,
+    required this.verdict,
+    required super.cleanAsr,
+    required super.expectedPhonemes,
+    this.tajweedErrors,
+    required super.eventSeq,
+    required super.targetEpoch,
+  });
+}
+
+class AyahCompletedEvent extends RecitationEvent {
+  final int surah;
+  final int ayah;
+  final AyahCompletionReason reason;
+  final bool hadSkippedWords;
+
+  const AyahCompletedEvent({
     required this.surah,
     required this.ayah,
-    required this.wordInAyah,
+    required this.reason,
+    required this.hadSkippedWords,
+    required super.eventSeq,
+    required super.targetEpoch,
+  });
+}
+
+/// Emitted once per `(trackId, targetEpoch)` when a final segment finishes
+/// on the last word of the active track.
+class TrackCompletedEvent extends RecitationEvent {
+  final int trackId;
+  final int lastWordIndex;
+
+  const TrackCompletedEvent({
+    required this.trackId,
+    required this.lastWordIndex,
+    required super.eventSeq,
+    required super.targetEpoch,
+  });
+}
+
+class AutoReanchorEvent extends RecitationEvent {
+  final int trackId;
+  final int previousWordIndex;
+  final int newWordIndex;
+  final int editDistance;
+  final int probeOffset;
+  final Map<int, int> newGenerations;
+
+  const AutoReanchorEvent({
+    required this.trackId,
+    required this.previousWordIndex,
+    required this.newWordIndex,
     required this.editDistance,
     required this.probeOffset,
-    this.targetEpoch = 0,
+    required this.newGenerations,
+    required super.eventSeq,
+    required super.targetEpoch,
   });
-
-  int get packedWordKey => QuranCoordinate.packWordKey(surah, ayah, wordInAyah);
-  int get packedAyahKey => QuranCoordinate.packAyahKey(surah, ayah);
 }
 
 class BufferTrimmedEvent extends IsolateEvent {
@@ -198,89 +286,6 @@ class PhonemeAlignmentIsolate {
   Future<void> start() => _transport.start();
 
   void send(IsolateCommand command) => _transport.send(command);
-
-  void setSurahReference(
-    String expectedPhonemes,
-    List<int> wordBoundaries, {
-    bool isTajweed = false,
-    int startGlobalWord = 0,
-    int surahNumber = 0,
-    int targetEpoch = 0,
-    List<int> ayahs = const [],
-    List<int> wordsInAyah = const [],
-    List<List<WordTajweedRule>>? wordRules,
-    List<int>? charRuleClasses,
-    List<List<String>>? wordForms,
-  }) {
-    send(
-      SetSurahReferenceCommand(
-        fullPhonemes: expectedPhonemes,
-        boundaries: wordBoundaries,
-        surahNumber: surahNumber,
-        ayahs: ayahs,
-        wordsInAyah: wordsInAyah,
-        isTajweed: isTajweed,
-        startGlobalWord: startGlobalWord,
-        targetEpoch: targetEpoch,
-        wordRules: wordRules,
-        charRuleClasses: charRuleClasses,
-        wordForms: wordForms,
-      ),
-    );
-  }
-
-  void jumpToWord(int globalWordIndex, {int targetEpoch = 0}) {
-    send(
-      JumpToWordCommand(
-        globalWordIndex: globalWordIndex,
-        targetEpoch: targetEpoch,
-      ),
-    );
-  }
-
-  void syncStream(
-    String segmentText,
-    List<double>? segmentTimestamps, [
-    bool isNewSegment = false,
-    List<TokenNeuralAcoustics>? neuralAcoustics,
-    List<int>? charTokenIndices,
-    List<double>? tokenDurations,
-    List<double>? tokenStarts,
-    List<double>? tokenEnds,
-    bool isFinal = false,
-    int baseCharOffset = 0,
-    int segmentId = 0,
-    double tailSilenceSeconds = 0.0,
-  ]) {
-    send(
-      SyncStreamCommand(
-        asrText: segmentText,
-        baseCharOffset: baseCharOffset,
-        segmentId: segmentId,
-        timestamps: segmentTimestamps ?? const [],
-        isNewSegment: isNewSegment,
-        isFinal: isFinal,
-        neuralAcoustics: neuralAcoustics ?? const [],
-        charTokenIndices: charTokenIndices,
-        tokenDurations: tokenDurations,
-        tokenStarts: tokenStarts,
-        tokenEnds: tokenEnds,
-        tailSilenceSeconds: tailSilenceSeconds,
-      ),
-    );
-  }
-
-  void setTajweedMode(bool isTajweed) {
-    send(SetTajweedModeCommand(isTajweed: isTajweed));
-  }
-
-  void updateConfig(TrackerConfig config) {
-    send(UpdateTrackerConfigCommand(config: config));
-  }
-
-  void updateTajweedConfig(TajweedConfig tajweedConfig) {
-    send(UpdateTajweedConfigCommand(tajweed: tajweedConfig));
-  }
 
   void stop() => _transport.stop();
 }

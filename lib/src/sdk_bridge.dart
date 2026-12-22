@@ -41,6 +41,7 @@ class TajweedTakeDecoder {
   final double minKeepProb;
 
   final List<double> _qalqalahFrameProbs = [];
+  final List<bool> _qalqalahFrameCovered = [];
   final List<({String name, int firstMs, int lastMs, Map<String, double> probs})>
       _altProbs = [];
   int? _qalqalahFrameMs;
@@ -61,25 +62,9 @@ class TajweedTakeDecoder {
     }
   }
 
-  /// Resolves the typed [CalibrationProfile] from [calibration] for [context]
-  /// (or `calibration.defaultContext`), or returns `null`.
-  static CalibrationProfile? resolveCalibrationProfileFromCalibration(
-    TajweedCalibration calibration, {
-    String? context,
-    int? chunkMs,
-  }) {
-    final String? ctx = (context != null && context.isNotEmpty)
-        ? context
-        : calibration.defaultContext;
-    return CalibrationProfile.tryParseJson(
-      calibration.json,
-      context: ctx,
-      chunkMs: chunkMs,
-    );
-  }
-
-  /// Resolves the full calibrated [CalibrationProfile] from `model.calibration`
-  /// using `model.chunkMs()` directly, or returns `null`.
+  /// Resolves the typed [CalibrationProfile] from `model.calibration` for
+  /// [context] (defaulting to `model.defaultContext` then
+  /// `calibration.defaultContext`), or returns `null`.
   static CalibrationProfile? resolveCalibrationProfile(
     TajweedModel model, {
     String? context,
@@ -91,73 +76,7 @@ class TajweedTakeDecoder {
         : (model.defaultContext.isNotEmpty
             ? model.defaultContext
             : cal.defaultContext);
-    final int chunkMs = model.chunkMs(ctx);
-    return resolveCalibrationProfileFromCalibration(
-      cal,
-      context: ctx,
-      chunkMs: chunkMs > 0 ? chunkMs : null,
-    );
-  }
-
-  /// Resolves the Qalqalah threshold from [calibration] for [context] and
-  /// optional [preset], reading `contexts.<ctx>.qalqalah.{preset_tau,tau}`
-  /// (used in TajweedFormer V4 4.0.0 and 4.1.x `calibration.json`) with
-  /// fallback to `contexts.<ctx>.sites.qalqalah.{thresholds,preset_tau,tau}`,
-  /// or returns `null` when unavailable.
-  static double? resolveQalqalahTauFromCalibration(
-    TajweedCalibration calibration, {
-    required String context,
-    String? preset,
-  }) {
-    if (context.isEmpty) return null;
-    final String? resolvedPreset = preset ?? calibration.defaultPreset;
-
-    double? readQalqalahBlock(List<String> basePath) {
-      if (resolvedPreset != null) {
-        final Object? presetTau = calibration.value(<String>[
-          ...basePath,
-          'preset_tau',
-          resolvedPreset,
-        ]);
-        if (presetTau is num) return presetTau.toDouble();
-
-        final Object? threshTau = calibration.value(<String>[
-          ...basePath,
-          'thresholds',
-          resolvedPreset,
-        ]);
-        if (threshTau is num) return threshTau.toDouble();
-      }
-
-      final bool hasPresetMap =
-          calibration.value(<String>[...basePath, 'preset_tau']) is Map ||
-          calibration.value(<String>[...basePath, 'thresholds']) is Map;
-      if (preset != null && hasPresetMap) {
-        return null;
-      }
-
-      final Object? directTau = calibration.value(<String>[...basePath, 'tau']);
-      return directTau is num ? directTau.toDouble() : null;
-    }
-
-    final Object? directBlock =
-        calibration.value(<String>['contexts', context, 'qalqalah']);
-    if (directBlock is Map) {
-      return readQalqalahBlock(<String>['contexts', context, 'qalqalah']);
-    }
-
-    if (resolvedPreset != null) {
-      final double? standard = calibration.threshold(
-        context,
-        'qalqalah',
-        resolvedPreset,
-      );
-      if (standard != null) return standard;
-    }
-
-    return readQalqalahBlock(
-      <String>['contexts', context, 'sites', 'qalqalah'],
-    );
+    return CalibrationProfile.tryParseJson(cal.json, context: ctx);
   }
 
   /// Resolves the Qalqalah threshold from `model.calibration`, or returns
@@ -166,25 +85,14 @@ class TajweedTakeDecoder {
     TajweedModel model, {
     String? context,
     String? preset,
-  }) {
-    final cal = model.calibration;
-    if (cal == null) return null;
-    final String? ctx = (context != null && context.isNotEmpty)
-        ? context
-        : (model.defaultContext.isNotEmpty
-            ? model.defaultContext
-            : cal.defaultContext);
-    if (ctx == null || ctx.isEmpty) return null;
-    return resolveQalqalahTauFromCalibration(
-      cal,
-      context: ctx,
-      preset: preset,
-    );
-  }
+  }) =>
+      resolveCalibrationProfile(model, context: context)
+          ?.resolvedQalqalahTau(preset ?? model.calibration?.defaultPreset);
 
   /// Clears per-take frame caches (e.g. before a new take or backend reset).
   void resetTake() {
     _qalqalahFrameProbs.clear();
+    _qalqalahFrameCovered.clear();
     _altProbs.clear();
     _qalqalahFrameMs = null;
     _lastChunkFirstFrame = -1;
@@ -198,6 +106,7 @@ class TajweedTakeDecoder {
     if (chunk.firstFrame <= _lastChunkFirstFrame) {
       if (chunk.firstFrame == 0) {
         _qalqalahFrameProbs.clear();
+        _qalqalahFrameCovered.clear();
         _altProbs.clear();
       } else {
         final logProbsHead = chunk.heads['log_probs'];
@@ -209,6 +118,10 @@ class TajweedTakeDecoder {
             if (_qalqalahFrameProbs.length > trimQal) {
               _qalqalahFrameProbs.removeRange(
                   trimQal, _qalqalahFrameProbs.length);
+            }
+            if (_qalqalahFrameCovered.length > trimQal) {
+              _qalqalahFrameCovered.removeRange(
+                  trimQal, _qalqalahFrameCovered.length);
             }
           }
         }
@@ -226,9 +139,9 @@ class TajweedTakeDecoder {
       decoded: chunk.decoded,
       heads: chunk.heads,
       startMs: chunk.startMs,
-      endMs: chunk.endMs,
       firstFrame: chunk.firstFrame,
       streamEpoch: streamEpoch,
+      speech: chunk.speech,
     );
   }
 
@@ -249,9 +162,9 @@ class TajweedTakeDecoder {
       decoded: decoded,
       heads: heads,
       startMs: 0,
-      endMs: decoded.frames.length * logProbsHead.frameMs,
       firstFrame: 0,
       streamEpoch: streamEpoch,
+      speech: false,
     );
   }
 
@@ -259,9 +172,9 @@ class TajweedTakeDecoder {
     required TajweedDecoded decoded,
     required TajweedHeads heads,
     required int startMs,
-    required int endMs,
     required int firstFrame,
     required int streamEpoch,
+    required bool speech,
   }) {
     final TajweedHead? logProbsHead = heads['log_probs'];
     if (logProbsHead == null || logProbsHead.frameMs <= 0) {
@@ -293,13 +206,16 @@ class TajweedTakeDecoder {
       final int needed = chunkOffset + qalqalahHead.frames;
       while (_qalqalahFrameProbs.length < needed) {
         _qalqalahFrameProbs.add(0.0);
+        _qalqalahFrameCovered.add(false);
       }
       for (int f = 0; f < qalqalahHead.frames; f++) {
         _qalqalahFrameProbs[chunkOffset + f] =
             qalqalahHead.at(f, 1) + qalqalahHead.at(f, 2);
+        _qalqalahFrameCovered[chunkOffset + f] = true;
       }
       if (_qalqalahFrameProbs.length > needed) {
         _qalqalahFrameProbs.removeRange(needed, _qalqalahFrameProbs.length);
+        _qalqalahFrameCovered.removeRange(needed, _qalqalahFrameCovered.length);
       }
     }
 
@@ -317,16 +233,19 @@ class TajweedTakeDecoder {
         continue;
       }
 
-      final double qalScore =
-          (qalqalahHead != null && _qalqalahFrameProbs.isNotEmpty)
-              ? extractTokenQalqalahScore(
+      final int? qalMs = qalqalahHead?.frameMs ?? _qalqalahFrameMs;
+      final bool hasQalFrames = qalqalahHead != null && qalqalahHead.frames > 0;
+      final qal =
+          (qalMs != null && _qalqalahFrameProbs.isNotEmpty)
+              ? extractTokenQalqalah(
                   tokenIndex: i,
                   tokens: decoded.tokens,
                   frameProbs: _qalqalahFrameProbs,
-                  frameMs: qalqalahHead.frameMs,
+                  frameCovered: _qalqalahFrameCovered,
+                  frameMs: qalMs,
                   baseFrameMs: baseFrameMs,
                 )
-              : 0.0;
+              : null;
 
       Map<String, double> altProbs = const {};
       final cached = i < _altProbs.length ? _altProbs[i] : null;
@@ -364,20 +283,16 @@ class TajweedTakeDecoder {
         );
       }
 
-      final int peakFrame = decoded.frames.isNotEmpty
-          ? (token.peakMs ~/ baseFrameMs).clamp(0, decoded.frames.length - 1)
-          : -1;
-      final double? peakTopLogProb =
-          peakFrame >= 0 ? decoded.frames[peakFrame].topLogProb : null;
-
       tokenStrings.add(token.name);
       timestamps.add((token.lastMs + baseFrameMs) / 1000.0);
       tokenDurations.add((token.lastMs + baseFrameMs - token.firstMs) / 1000.0);
       tokenAcoustics.add(
         TokenNeuralAcoustics(
-          qalqalahScore: qalScore,
-          confScore: token.confidence,
-          topLogProb: peakTopLogProb,
+          qalqalahScore: qal?.score,
+          isQalqalahComplete: qal?.isComplete ?? false,
+          hasQalqalahGap:
+              (qal?.hasGap ?? true) ||
+              (!hasQalFrames && !(qal?.isComplete ?? false)),
           altProbs: altProbs,
         ),
       );
@@ -395,34 +310,25 @@ class TajweedTakeDecoder {
       durations: tokenDurations,
       neuralAcoustics: tokenAcoustics,
       streamEpoch: streamEpoch,
-      audioElapsedSeconds: endMs / 1000.0,
+      speech: speech,
     );
   }
 
-  /// Formats [TajweedDecoded.tokens] into continuous phonetic text without spaces,
-  /// stripping word bars (`|` / [wordBarId]) and CTC control tokens.
-  static String formatDecodedText(
-    List<TajweedToken> tokens, {
-    int? wordBarId,
-  }) {
-    final buf = StringBuffer();
-    for (final token in tokens) {
-      final String tok = token.name;
-      if ((wordBarId != null && token.id == wordBarId) ||
-          PhoneticSymbols.isControlToken(tok)) {
-        continue;
-      }
-      buf.write(tok);
-    }
-    return buf.toString();
-  }
-
-  /// Extracts `P(burst) = mean of attr_qalqalah[:,1] + attr_qalqalah[:,2]` over
-  /// the `240 ms` window `[e+2, e+14)` (at 20 ms/frame) following the token's end `e`.
-  static double extractTokenQalqalahScore({
+  /// Extracts `P(burst) = sum(attr_qalqalah[:,1] + attr_qalqalah[:,2]) / windowFrames`
+  /// over the `240 ms` window `[e+2, e+14)` (at 20 ms/frame) following token end `e`,
+  /// tracking per-frame coverage so gapped or incomplete windows return
+  /// `score: null` and `isComplete: false`.
+  static ({
+    double? score,
+    int coveredFrames,
+    int expectedFrames,
+    bool isComplete,
+    bool hasGap,
+  }) extractTokenQalqalah({
     required int tokenIndex,
     required List<TajweedToken> tokens,
     required List<double> frameProbs,
+    required List<bool> frameCovered,
     required int frameMs,
     required int baseFrameMs,
   }) {
@@ -432,40 +338,55 @@ class TajweedTakeDecoder {
         'Invalid frameMs ($frameMs) or baseFrameMs ($baseFrameMs)',
       );
     }
-    if (tokenIndex < 0 || tokenIndex >= tokens.length || frameProbs.isEmpty) {
-      return 0.0;
-    }
-    final TajweedToken token = tokens[tokenIndex];
-    final int endFrame = (token.lastMs + baseFrameMs) ~/ frameMs;
-
-    bool hasWordBoundaryAfter = false;
-    int nextStartFrame = frameProbs.length;
-    for (int j = tokenIndex + 1; j < tokens.length; j++) {
-      if (tokens[j].name == '|') {
-        hasWordBoundaryAfter = true;
-      }
-      if (PhoneticSymbols.isControlToken(tokens[j].name)) continue;
-      nextStartFrame = tokens[j].firstMs ~/ frameMs;
-      break;
-    }
-
     const int qalqalahWindowMs = 240;
     final int windowFrames = max(1, qalqalahWindowMs ~/ frameMs);
-    final int winStart = endFrame + 2;
-    if (winStart >= frameProbs.length) return 0.0;
-
-    int winEnd = min(frameProbs.length, winStart + windowFrames);
-    if (hasWordBoundaryAfter &&
-        nextStartFrame >= winStart + (windowFrames ~/ 2)) {
-      winEnd = min(winEnd, nextStartFrame);
+    if (tokenIndex < 0 || tokenIndex >= tokens.length || frameProbs.isEmpty) {
+      return (
+        score: null,
+        coveredFrames: 0,
+        expectedFrames: windowFrames,
+        isComplete: false,
+        hasGap: false,
+      );
     }
-    if (winEnd <= winStart) return 0.0;
+    final TajweedToken token = tokens[tokenIndex];
+    final int winStart = ((token.lastMs + baseFrameMs) ~/ frameMs) + 2;
+    if (winStart >= frameProbs.length) {
+      return (
+        score: null,
+        coveredFrames: 0,
+        expectedFrames: windowFrames,
+        isComplete: false,
+        hasGap: false,
+      );
+    }
+
+    final int targetWinEnd = winStart + windowFrames;
+    final int winEnd = min(frameProbs.length, targetWinEnd);
 
     double sum = 0.0;
+    int covered = 0;
+    bool hasGap = false;
     for (int f = winStart; f < winEnd; f++) {
+      final bool isCovered = f < frameCovered.length && frameCovered[f];
+      if (!isCovered) {
+        hasGap = true;
+        continue;
+      }
       sum += frameProbs[f];
+      covered++;
     }
-    return sum / windowFrames;
+
+    final bool reachedTargetEnd = frameProbs.length >= targetWinEnd;
+    final bool isComplete =
+        reachedTargetEnd && !hasGap && covered == windowFrames;
+    return (
+      score: isComplete ? (sum / windowFrames) : null,
+      coveredFrames: covered,
+      expectedFrames: windowFrames,
+      isComplete: isComplete,
+      hasGap: hasGap,
+    );
   }
 
   /// Extracts peak per-token probabilities `[0.0, 1.0]` over [token]'s active
@@ -494,7 +415,13 @@ class TajweedTakeDecoder {
 
     for (int f = fStart; f <= fEnd; f++) {
       final frame = frames[f];
-      if (frame.topK.length != frame.topKLogProbs.length) continue;
+      if (frame.topK.length != frame.topKLogProbs.length) {
+        throw QuranTarteelException(
+          QuranTarteelErrorCode.missingAcousticHead,
+          'Mismatched topK (${frame.topK.length}) and topKLogProbs '
+          '(${frame.topKLogProbs.length}) at frame $f',
+        );
+      }
       for (int k = 0; k < frame.topK.length; k++) {
         final int clsId = frame.topK[k];
         if (clsId == blankId || clsId == wordBarId) continue;
