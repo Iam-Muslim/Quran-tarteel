@@ -79,7 +79,7 @@ final finalResult = await search.stopSearch(lastText, requireUnique: false);
   - `startAyah`, `endAyah` (check `startAyah != endAyah` for multi-ayah spans; resets `startAyah = 1` if span straddles a Surah boundary)
   - `startWordIdx`, `endWordIdx`
   - `distance` (edit distance), `score` (`(1.0 - distance / searchLen).clamp(0.0, 1.0)`)
-  - To fetch the verse reference for a match, call `repository.getVerse(match.surah, match.ayah)`. Check `result.candidates.isNotEmpty` rather than a `hasCandidates` getter.
+  - To fetch the verse reference for a match, call `repository.getVerse(match.surah, match.ayah)`. Check `result.candidates.isNotEmpty` on `VoiceSearchResult`.
 
 ### Scoped Search (`ayahFilter` & `minLength`)
 
@@ -94,15 +94,30 @@ Lifecycle: call `search.clear()` between queries (or on page turns) and `search.
 
 ---
 
-## 2. Auto-Reanchor (`AutoReanchorFinder`) & Local Rewind
+## 2. Auto-Reanchor (`AutoReanchorFinder`) & Local Lookback
 
-During active recitation, minor word skips (`1..maxLookaheadWords`, default `3`) are handled immediately inside `DictationSequencer` when the skipped word + the *next* word both match cleanly via the shared `_matchConfirmedAnchor` check (`strictSkip: true` + `_confirmChainAfter`). After an exact `m0` check and forward lookahead skip fail (and before accepting a non-exact `m0` match), if the reciter replays any skipped word within `1..maxLookbackWords` words back (default `8`; `w` in `committedRedWords`, or the 1 green word directly before it) — including across ayah boundaries — using that exact same `_matchConfirmedAnchor(w, disallowSkippedCons: m0Info != null)` rule (with `VariantWordMatcher` preferring exact-cost forms with smaller `matchStart` such as leading hamzat al-wasl `ءa`), `DictationSequencer` performs an immediate **local backward rewind** (emits `AutoReanchorEvent` with `editDistance: 0`, calls `_invalidateFrom(w)`, and re-commits from `w`).
+During active recitation, minor word skips (`1..maxLookaheadWords`, default `3`) are handled immediately inside `DictationSequencer` when the skipped word + the *next* word both match cleanly via the shared `_matchConfirmedAnchor` check (requiring a strict 2-word pair `(w, w+1)` everywhere, including at ayah boundaries).
 
-> **Disabling local backward rewind:** There is no separate boolean toggle — setting `MatchingPolicy(maxLookbackWords: 0)` turns off local backward rewind completely. **Recommendation:** set it to `0` (disabled) unless your app specifically wants automatic backward rewind and highlight clearing when a reciter re-reads skipped words (the code default is currently `8`). If you also enable global auto-reanchor (`enableAutoReanchor: true`), pair `maxLookbackWords: 0` with `ReanchorPolicy(allowBackward: false)` to block backward jumps there too.
+After forward matching fails, if `maxLookbackWords > 0` (default `8`) and `lookbackTargetVerdicts` is non-empty, `DictationSequencer` checks previously committed words `w` within `1..maxLookbackWords` back whose verdict is in `lookbackTargetVerdicts`. It requires:
+1. A strict 2-word pair `(w, w+1)` via `_matchConfirmedAnchor(w, disallowSkippedCons: m0Info != null || prevVerdict == WordEvaluationVerdict.correct)`.
+2. No competing forward pair inside `cursor + (maxLookaheadWords + 1 .. maxLookbackWords)` (`forwardInScope` veto — forward always wins over backward).
 
-> **Host app UI handling on rewind:** When `scorer.onEvent` emits an `AutoReanchorEvent` with `event.newWordIndex < event.previousWordIndex`, clear UI highlights/verdicts for words `>= event.newWordIndex` and move the active cursor back to `event.newWordIndex`. Subsequent `WordPlacementEvent` / `WordVerdictEvent` updates for re-spoken words carry an incremented `generation` so the app can cleanly replace prior state.
+When both pass, `DictationSequencer` performs an immediate **local lookback** (calls `_invalidateFrom(w)`, emits `AutoReanchorEvent` with `editDistance: 0` and incremented `newGenerations`, and re-commits from `w`).
 
-When a reciter jumps further in the Surah (skipping an ayah, resuming elsewhere in the Surah, etc.), local matching stalls and unconsumed ASR characters accumulate.
+Post-final-word edge case: once `targetWordCursor == wordCount`, the sequencer skips forward matching and exits immediately unless local lookback (`canLookback`) or backward auto-reanchor (`enableAutoReanchor && reanchor.allowBackward`) is enabled.
+
+> **Recommended: keep local lookback off (`maxLookbackWords: 0`).** There is no separate boolean toggle — setting `MatchingPolicy(maxLookbackWords: 0)` (or `lookbackTargetVerdicts: const {}`) disables local lookback completely. Leave it disabled unless your app specifically wants automatic backward jumps and highlight clearing when a reciter re-reads earlier words. If you also enable global auto-reanchor (`enableAutoReanchor: true`), pair `maxLookbackWords: 0` with `ReanchorPolicy(allowBackward: false)` to block backward jumps there too.
+
+> **Choosing `lookbackTargetVerdicts`:**
+> - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning}` — **default**: red (skipped) and tajweed warnings only.
+> - `{WordEvaluationVerdict.skipped}` — red (skipped) words only.
+> - `{WordEvaluationVerdict.tajweedWarning}` — tajweed warnings only.
+> - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning, WordEvaluationVerdict.correct}` — all verdicts including green.
+> - `{}` — disabled.
+
+> **Host app UI handling on lookback:** When `scorer.onEvent` emits an `AutoReanchorEvent` with `event.newWordIndex < event.previousWordIndex`, clear UI highlights/verdicts for words `>= event.newWordIndex` and move the active cursor back to `event.newWordIndex`. Subsequent `WordPlacementEvent` / `WordVerdictEvent` updates for re-spoken words carry an incremented `generation` so the app can cleanly replace prior state.
+
+When a reciter jumps further in the active track (skipping an ayah, resuming elsewhere in the track, etc.), local matching stalls and unconsumed ASR characters accumulate.
 
 ### Enabling Auto-Reanchor
 Auto-reanchor is **off by default** in `TrackerConfig` (`const TrackerConfig()`, `TrackerConfig.general()`, `MatchingStrictness.strict`). Enable it explicitly:
@@ -115,7 +130,7 @@ final scorer = QuranScorer(
     reanchorStallThreshold: 40, // default is 100 normalized phonetic chars
     reanchor: const ReanchorPolicy(
       // allowBackward defaults to true so the tracker follows the reciter
-      // forward or backward inside the Surah. Set false for forward-only.
+      // forward or backward inside the active track. Set false for forward-only.
       allowBackward: true,
     ),
   ),
@@ -123,8 +138,9 @@ final scorer = QuranScorer(
 
 scorer.onEvent.listen((RecitationEvent event) {
   if (event is AutoReanchorEvent) {
-    // UI cursor updated to event.surah, event.ayah, event.wordInAyah
-    // event.previousWordIndex -> event.newWordIndex (global Surah word indices)
+    final key = scorer.keyOf(event.newWordIndex, trackId: event.trackId);
+    // UI cursor updated to key?.surah, key?.ayah, key?.word (1-based)
+    // event.previousWordIndex -> event.newWordIndex (track-local word indices)
   }
 });
 ```
@@ -133,14 +149,14 @@ scorer.onEvent.listen((RecitationEvent event) {
 
 ### Trigger Conditions & Probe Windows
 Inside `DictationSequencer._attemptAutoReanchor()`:
-1. Local DTW failed to match `targetWordCursor .. targetWordCursor + maxLookaheadWords` and local backward rewind did not match.
+1. Local DTW failed to match `targetWordCursor .. targetWordCursor + maxLookaheadWords` and local lookback did not match.
 2. `config.enableAutoReanchor == true` and `unconsumedLen >= config.reanchorStallThreshold`.
 3. Deduplicated per `(asrCharAnchor, segmentLength)` so the same stalled buffer isn't re-probed twice.
 4. `AutoReanchorFinder.findReanchor` probes up to 3 query windows against `fullPhonemes` using `findNearMatches(..., maxDist = (qLen * maxDistRatio).toInt())`:
    - **Full window:** first `min(fullQueryMaxLen, rawQuery.length)` chars (`offset = 0`)
    - **Front window** (if needed and `fullLen > frontQueryMaxLen`): first `frontQueryMaxLen` chars (`offset = 0`)
    - **Tail window** (if needed and `rawQuery.length > tailQueryMaxLen`): last `tailQueryMaxLen` chars (`offset = rawQuery.length - tailLen`) — recovers when earlier speech was noisy.
-5. **Direction & self-match filter:** All Surah matches participate in sorting and the Mutashabihat ambiguity guard first (so stalling at a repeated passage cannot make its distant twin appear "unique"). If the best match is `targetWordCursor` (or `<= targetWordCursor` when `allowBackward` is `false`), reanchor returns `null`.
+5. **Direction & self-match filter:** All active-track matches participate in sorting and the Mutashabihat ambiguity guard first (so stalling at a repeated passage cannot make its distant twin appear "unique"). If the best match is `targetWordCursor` (or `<= targetWordCursor` when `allowBackward` is `false`), reanchor returns `null`.
 6. **Mutashabihat ambiguity guard:** Candidates are sorted by `(dist, wordIndex)`. If any competing candidate differs in position by `> ambiguityWordGap` words AND has distance within `< ambiguityDistGap` of the best match (`(c.dist - best.dist) < ambiguityDistGap`), reanchor returns `null` and waits for more reciter context instead of jumping to the wrong verse.
 
 ### `ReanchorPolicy` Reference
@@ -155,11 +171,11 @@ Inside `DictationSequencer._attemptAutoReanchor()`:
 | `tailQueryMaxLen` | `28` | Trailing fallback probe length to shed corrupted prefix audio. |
 | `ambiguityWordGap` | `2` | Minimum word separation considered a distinct Mutashabihat occurrence. |
 | `ambiguityDistGap` | `3` | Required edit-distance lead over a distant competing match to commit jump. |
-| `allowBackward` | `true` | Allow Surah-wide backward re-anchoring on stalls. Set `false` to restrict `AutoReanchorFinder` to strictly forward jumps (`wordIndex > targetWordCursor`). |
+| `allowBackward` | `true` | Allow active-track backward re-anchoring on stalls. Set `false` to restrict `AutoReanchorFinder` to strictly forward jumps (`wordIndex > targetWordCursor`). |
 
 When a jump succeeds:
 - `targetWordCursor` moves to `result.wordIndex` (so forward jumps skip intervening words without emitting `skipped` red errors for every intervening word).
 - Any previously committed marks at `>= targetWordCursor` are cleared so alignment resumes cleanly from the new anchor, and matching immediately continues from `asrCharAnchor += result.probeOffset`.
 - Handle `AutoReanchorEvent` on `scorer.onEvent` to jump your UI highlight/scroll state synchronously.
 
-> **Note — Scope of `AutoReanchorFinder` vs. `VoiceSearchController`:** `AutoReanchorFinder` only searches inside the **active Surah** once `QuranScorer` has a target (bidirectional by default, or strictly forward when `allowBackward: false`). For initial hands-free Mushaf page entry, multi-Surah pages, or short-utterance finalization, pair `QuranScorer` with page-scoped `VoiceSearchController` (`ayahFilter` + `minLength`) as detailed in **[Hands-Free Per-Page Auto-Reanchor Guide](HANDS_FREE_PAGE_REANCHOR.md)**.
+> **Note — Scope of `AutoReanchorFinder` vs. `VoiceSearchController`:** `AutoReanchorFinder` only searches inside the **active track** once `QuranScorer` has a target (a single Surah for `setTargetSurah`/`setTargetAyah`, or a custom range for `setTargetTrack`/`setTargetRange`). For initial hands-free Mushaf page entry, multi-Surah discovery, or short-utterance finalization, pair `QuranScorer` with page-scoped `VoiceSearchController` (`ayahFilter` + `minLength`) as detailed in **[Hands-Free Per-Page Auto-Reanchor Guide](HANDS_FREE_PAGE_REANCHOR.md)**.

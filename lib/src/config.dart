@@ -1,6 +1,8 @@
 // lib/src/config.dart
 // Pure-Dart configuration models for DTW alignment, auto-reanchor, and Tajweed verification.
 
+import 'core_types.dart';
+
 enum RecitationSpeed {
   fast,
   normal,
@@ -144,12 +146,25 @@ class MatchingPolicy {
   /// Set to `0` to disable forward lookahead skipping.
   final int maxLookaheadWords;
 
-  /// Maximum words to look back for local rewind to a skipped (red) word
-  /// or the green word immediately before it. Set to `0` to disable local
-  /// backward rewind without needing a separate boolean flag.
-  /// Recommended: set to `0` (disabled) unless your app specifically wants
-  /// automatic backward rewind on re-read words.
+  /// Maximum words to look back for local lookback (requires a 2-word pair
+  /// `(w, w+1)` and prefers forward matches inside the same scope).
+  ///
+  /// Recommended: set to `0` (disabled) for predictable forward-only tracking
+  /// without automatic backward jumps or cleared highlights.
   final int maxLookbackWords;
+
+  /// Verdicts eligible as local lookback targets.
+  ///
+  /// Defaults to `{skipped, tajweedWarning}` (red and tajweed only). Consumers
+  /// may choose:
+  /// - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning}`:
+  ///   red (skipped) and tajweed warnings only (default)
+  /// - `{WordEvaluationVerdict.skipped}`: red (skipped) words only
+  /// - `{WordEvaluationVerdict.tajweedWarning}`: tajweed warnings only
+  /// - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning,
+  ///   WordEvaluationVerdict.correct}`: all verdicts including green
+  /// - `{}`: disabled
+  final Set<WordEvaluationVerdict> lookbackTargetVerdicts;
   final double vowelEditCost;
   final double vowelSubCost;
   final double longToShortCost;
@@ -161,6 +176,10 @@ class MatchingPolicy {
     this.maxVowelEdits = 10,
     this.maxLookaheadWords = 3,
     this.maxLookbackWords = 8,
+    this.lookbackTargetVerdicts = const {
+      WordEvaluationVerdict.skipped,
+      WordEvaluationVerdict.tajweedWarning,
+    },
     this.vowelEditCost = 1.35,
     this.vowelSubCost = 0.65,
     this.longToShortCost = 0.70,
@@ -217,6 +236,8 @@ class MatchingPolicy {
           maxVowelEdits == other.maxVowelEdits &&
           maxLookaheadWords == other.maxLookaheadWords &&
           maxLookbackWords == other.maxLookbackWords &&
+          lookbackTargetVerdicts.length == other.lookbackTargetVerdicts.length &&
+          lookbackTargetVerdicts.containsAll(other.lookbackTargetVerdicts) &&
           vowelEditCost == other.vowelEditCost &&
           vowelSubCost == other.vowelSubCost &&
           longToShortCost == other.longToShortCost &&
@@ -229,6 +250,7 @@ class MatchingPolicy {
         maxVowelEdits,
         maxLookaheadWords,
         maxLookbackWords,
+        Object.hashAllUnordered(lookbackTargetVerdicts),
         vowelEditCost,
         vowelSubCost,
         longToShortCost,

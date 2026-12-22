@@ -2,7 +2,7 @@
 
 ## 1. Rule Taxonomy (`words_phonemes.json` Single Source of Truth)
 
-Tajweed sites are read exclusively from `words_phonemes.json` (`WordTajweedRule` and per-character `charRuleClasses` in `QuranVerse` / `ContinuousQuranWord`). Nothing is hardcoded by phoneme letter in Dart.
+Tajweed sites are read exclusively from `words_phonemes.json` (`WordTajweedRule` and per-character `charRuleClasses` in `QuranVerse` / `ComposedWord`). Nothing is hardcoded by phoneme letter in Dart.
 
 | `ruleId` | `TajweedRuleType` | Model / Description | Canonical `goldenLen` |
 | :---: | :--- | :--- | :---: |
@@ -53,30 +53,30 @@ Status outcome:
 ### Active Model Heads
 `TajweedTakeDecoder` strictly uses 3 model outputs (`TajweedTakeDecoder.activeHeads`):
 1. **`log_probs`**: Decoded CTC tokens, `firstMs`/`lastMs` timings, and `topK` alternative character probabilities (`altProbs`) used for acoustic confusion tolerance.
-2. **`attr_qalqalah`**: 3-class frame probabilities; `P(burst)` combines `at(f, 1) + at(f, 2)` and takes the best 12-frame (`240 ms`) mean inside `[e+2, e+14)` clamped before the next non-control token.
+2. **`attr_qalqalah`**: 3-class frame probabilities; `extractTokenQalqalah` averages `at(f, 1) + at(f, 2)` across a fixed `240 ms` window (`max(1, 240 ~/ frameMs)` frames, i.e. 12 frames at 20 ms/frame) starting at `((token.lastMs + baseFrameMs) ~/ frameMs) + 2`. If the window is incomplete or has any uncovered frame gap, it returns `score: null` and `isComplete: false`.
 3. **`conf`**: Requested in `activeHeads` / `wordOnlyHeads` by the SDK, not stored on `TokenNeuralAcoustics` and not used in `TajweedEngine` grading or `QuranDictationMatcher` gating.
 
 ### Bidirectional CTC Blank Attribution (`SpanDurationCalculator`)
 CTC collapses held sounds into brief emission spikes surrounded by `<blk>` frames (`>= 0.040 s` gaps):
-- **Madd (`1..7`):** `baseDuration + shareAfter(continuationGap)`, with `maxGap = 2.50 s` for `ruleId` in `{4, 5, 6, 7}` / `goldenLen >= 6` and `1.25 s` otherwise.
+- **Madd (`1..7`):** `baseDuration + _shareGap(rawAfter)`, with `maxGap = 2.50 s` for `ruleId` in `{4, 5, 6, 7}` and `1.25 s` otherwise.
 - **Shaddah (`9`) & Ghunnah (`10`):** Captures both preceding closure/transition (`_closureGap`, `< 1.25 s`) and trailing prolongation (`_continuationGap`, `< 1.25 s`):
   `baseDuration + min(1.25, beforeShare + afterShare)`.
-- **Adjacent held spans:** Shared gaps are split proportionally to each span's `targetSeconds` (`_shareBeforeGap` / `_shareAfterGap`).
+- **Adjacent held spans:** Shared gaps are split proportionally to each span's `targetSeconds` via `_shareGap`.
 - **Word-end Waqf pause & live frontier (`nullOnPause: true`):** If a word-ending held span is followed by a gap `>= maxGap` (silence/pause after word), or has no following token and `< 0.040 s` elapsed since token end at a live frontier, duration returns `null` rather than failing the user.
 - **Multi-char CTC tokens (`aa`, `ii`, `uu`):** Both characters share the same `charTokenIndices` entry, so `touchedTokens` (`Set<int>`) counts each token's duration once.
 
 ### Direct Word Commit & Per-Span Grading (`DictationSequencer` + `TajweedEngine`)
-`DictationSequencer` commits matched words directly once `QuranDictationMatcher` / `VariantWordMatcher` accepts `cursor` (no pending word buffer or `HeldFrontierShield`), then calls `TajweedEngine.evaluateWord(...)` only when `isTajweed && config.tajweed.isAnyCheckEnabled`:
+`DictationSequencer` commits matched words directly once `QuranDictationMatcher` / `VariantWordMatcher` accepts `cursor`, then calls `TajweedEngine.evaluateWord(...)` only when `isTajweed && config.tajweed.isAnyCheckEnabled`:
 1. **Letter presence / swap (early return per span only):** Missing sounds emit `tajweed/delete` (when the span's rule is enabled) or `normal/delete`. Swapped/extra/missing consonants emit `normal/replace`, `delete`, or `insert` and return immediately for **that span only** (skipping duration/Qalqalah/tashkeel on that letter while remaining spans in the word are still graded). Consecutive CTC consonant repeats (`تت`) collapse via `_uniqueConsonants`, while vowel-separated repeats (`تaت`) stay distinct.
 2. **Duration check:** Evaluates Madd (`1..7`), Ghunnah (`10`), Shaddah (`9`), and plain letters (`11`) when `spanDuration != null`.
-3. **Qalqalah burst check:** Independent of duration for active non-Madd Qalqalah spans (`8`, and combined Shaddah+Qalqalah `111:1[4]`).
+3. **Qalqalah burst check:** Independent of duration for active non-Madd Qalqalah spans (`8`, and combined Shaddah+Qalqalah).
 4. **Tashkeel check:** Compares extracted vowels, ignoring pure terminal vowel drops at `wordRefEnd` and length-only differences on Madd spans (`sameMaddVowelOnly`, e.g. `aa` -> `a`, which are handled by step 2).
 
-### Qalqalah Burst Grading
+### Qalqalah Burst Grading & Pending `revision: 2`
 When `TajweedConfig.checkQalqalah` is `true` and a span has `isQalqalah`:
 - `TajweedConfig.qalqalahTau` is **required** — if `null`, `TajweedEngine` throws `QuranTarteelException(QuranTarteelErrorCode.missingCalibrationThreshold)`.
 - Retrieve it from the loaded SDK model via `TajweedTakeDecoder.resolveValidatedQalqalahTau(model)`.
-- If the Qalqalah window is incomplete (`!isQalqalahComplete`), has a frame gap (`hasQalqalahGap`), or `qalqalahScore == null`, `TajweedEngine` abstains silently (emitting a debug log when `enableDebugLogs` is `true`).
+- If the Qalqalah window is incomplete (`!isQalqalahComplete`) without a frame gap, `TajweedEngine` abstains on commit and records a `PendingQalqalahSite`; `DictationSequencer` re-checks it as subsequent chunks arrive and emits a `WordVerdictEvent` with `revision: 2` (`tajweedWarning`) if `qalqalahScore < qalqalahTau`. (On a frame gap or buffer trim/lookback invalidation, the pending site is dropped.)
 - Emits a `ReciterError` (`errorType: ErrorCategory.tajweed`, `expectedRule: QalqalahRule`) if `spanAcoustics.qalqalahScore < effectiveTau`.
 
 ---
@@ -102,11 +102,11 @@ All checks default to `true`; call `scorer.setTajweedMode(false)` or set all 7 f
 
 `scorer.onEvent` emits ordered `RecitationEvent`s: `WordPlacementEvent` advances the cursor without carrying a verdict, and `WordVerdictEvent` delivers the grading result for that word attempt without moving the cursor:
 
-| `WordEvaluationVerdict` | `isRight` | Meaning |
-| :--- | :---: | :--- |
-| `correct` | `true` | Matched within `MatchingPolicy` and passed enabled Tajweed checks. |
-| `tajweedWarning` | `true` | Word recognized (`wordId` advances), with 1+ diagnostics in `tajweedErrors`. |
-| `skipped` | `false` | Word skipped over when reciter matched `skip` words ahead (`score: 0.0`, `SpeechErrorType.delete`). |
+| `WordEvaluationVerdict` | Meaning |
+| :--- | :--- |
+| `correct` | Matched within `MatchingPolicy` and passed enabled Tajweed checks. |
+| `tajweedWarning` | Word recognized (cursor advances), with 1+ diagnostics in `tajweedErrors`. |
+| `skipped` | Word skipped over when reciter matched `skip` words ahead (`SpeechErrorType.delete`). |
 
 Inside `event.tajweedErrors` (`List<ReciterError>?`), errors are sorted by `priority` (`0..6`) and deduplicated:
 - **Priority `0` (`ErrorCategory.normal`):** Consonant deletion/swap (`SpeechErrorType.delete` / `replace`).

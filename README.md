@@ -22,9 +22,9 @@ A fast, deterministic **word matching & alignment engine** with **optional real-
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Web-33453B?style=flat-square)](#-platform--audio-setup)
 
 <p>
-  <a href="#why-developers-choose-quran_tarteel">Features</a> &nbsp;•&nbsp;
+  <a href="#features">Features</a> &nbsp;•&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;•&nbsp;
-  <a href="#see-a-full-app-built-with-quran_tarteel">Full Example App</a> &nbsp;•&nbsp;
+  <a href="#example-apps">Example Apps</a> &nbsp;•&nbsp;
   <a href="https://github.com/Iam-Muslim/Quran-tarteel/blob/subhan-ALLAH/doc/TAJWEED_RULES_AND_GRADING.md">Tajweed Rules</a> &nbsp;•&nbsp;
   <a href="https://github.com/Iam-Muslim/Quran-tarteel/blob/subhan-ALLAH/doc/API_GUIDE.md">API Guide</a> &nbsp;•&nbsp;
   <a href="#documentation">Documentation</a>
@@ -36,31 +36,22 @@ A fast, deterministic **word matching & alignment engine** with **optional real-
 
 ---
 
-## See a Full App Built With `quran_tarteel`
+## Example Apps
 
-Want to see `quran_tarteel` wired into a complete real-time recitation app before writing your own?
-
-- **Full Example App:** [**Real-Time-Quran-recitation-tracker-System**](https://github.com/yayaiu6/Real-Time-Quran-recitation-tracker-System) — End-to-end Tarteel-style Quran tracker built with `quran_tarteel` and QuranLab models.
+- **Full Example App:** [**Real-Time-Quran-recitation-tracker-System**](https://github.com/yayaiu6/Real-Time-Quran-recitation-tracker-System)
 - **Minimal In-Repo Example:** [`example/lib/main.dart`](example/lib/main.dart)
 
 ---
 
-## Why Developers Choose `quran_tarteel`
+## Features
 
-`quran_tarteel` separates **Quranic matching logic** from your **UI and state management**. You keep full ownership of your Mushaf rendering, audio UX, and QuranLab SDK lifecycle while getting a battle-tested engine out of the box:
+`quran_tarteel` handles Quranic alignment, grading, and search while your app owns Mushaf UI, audio capture, and SDK lifecycle:
 
-- **Strong Word Matching & Alignment Engine (`QuranScorer`):** Aligns streaming phoneme output from [`quranlab_tajweedformer`](https://pub.dev/packages/quranlab_tajweedformer) (TajweedFormer V4) against the bundled Quran phonetic reference (`assets/words_phonemes.json`) inside a background worker (`Isolate` on IO, async stream on Web). Supports pronunciation variants, calibrated matching presets (`MatchingStrictness`: `strict`, `general`), Tajweed recitation speeds (`RecitationSpeed`), and forward skipping up to `maxLookaheadWords`.
-- **Optional Real-Time Tajweed Checking (`isTajweed` / `TajweedConfig`):** Run pure fast word tracking or enable deterministic per-word checking across:
-  - **Tashkeel** (`checkTashkeel`) — vowel & diacritic accuracy
-  - **Madd** (`checkMadd`) — elongation rule & duration grading
-  - **Ghunnah** (`checkGhunnah`) — nasalization timing & confidence
-  - **Shaddah** (`checkShaddah`) — gemination hold grading
-  - **Qalqalah** (`checkQalqalah`) — echo burst verification via `attr_qalqalah`
-  - **Letter Swaps & Plain Letters** (`checkLetterSwap`, `checkPlainLetters`)
-- **Auto-Reanchor on Lost Position:** When enabled (`TrackerConfig.enableAutoReanchor`), automatically finds the reciter's position forward in the active Surah if the unconsumed buffer hits `reanchorStallThreshold` — while rejecting ambiguous Mutashabihat matches.
-- **Voice Search Across All 6,236 Ayahs (`VoiceSearchController`):** Real-time 64-bit Myers bit-parallel fuzzy matching over the entire Quran with optional prefix stripping (`A'udhu` / `Basmala`), adaptive error ratio, and `ayahFilter` scoping for hands-free Mushaf page tracking.
-- **Powered Exclusively by QuranLab:** Uses QuranLab's on-device `TajweedFormer V4` model (`qlk_v1_...` API key from [sdk.quranlab.ai](https://sdk.quranlab.ai)). Cached locally after the first verified model download.
-- **Headless & Clean Events:** Emits a single ordered sealed stream (`QuranScorer.onEvent` → `RecitationEvent`: `WordPlacementEvent`, `WordVerdictEvent`, `AyahCompletedEvent`, `AutoReanchorEvent`), plus `VoiceSearchResult`, and surfaces validation/SDK failures explicitly through `QuranTarteelException`.
+- **Word Matching & Alignment (`QuranScorer`):** Aligns streaming phonemes from [`quranlab_tajweedformer`](https://pub.dev/packages/quranlab_tajweedformer) (TajweedFormer V4) against bundled `assets/words_phonemes.json` in a background worker (`Isolate` on IO, in-process on Web). Supports pronunciation variants, `QuranTrack` / `setTargetRange` across any contiguous word range, `MatchingStrictness` (`general`, `strict`), `RecitationSpeed` (`fast`, `normal`, `slow`), forward lookahead (`maxLookaheadWords`), and optional pair-confirmed local lookback (`maxLookbackWords` + `lookbackTargetVerdicts`, default `{skipped, tajweedWarning}`; **recommended off** with `maxLookbackWords: 0`).
+- **Optional Real-Time Tajweed Checking (`isTajweed` / `TajweedConfig`):** Toggle word-tracking only or enable deterministic checks for **Tashkeel** (`checkTashkeel`), **Madd** (`checkMadd`), **Ghunnah** (`checkGhunnah`), **Shaddah** (`checkShaddah`), **Qalqalah** (`checkQalqalah` via `attr_qalqalah`), **Letter Swaps** (`checkLetterSwap`), and **Plain Letters** (`checkPlainLetters`).
+- **Auto-Reanchor (`AutoReanchorFinder`):** When `TrackerConfig.enableAutoReanchor` is `true`, recovers position within the **active track** once unconsumed phonemes reach `reanchorStallThreshold` (bidirectional by default; forward-only with `ReanchorPolicy(allowBackward: false)`), while rejecting ambiguous Mutashabihat matches.
+- **Voice Search (`VoiceSearchController`):** 64-bit Myers bit-parallel fuzzy matching (with DP fallback on JS/long queries) across all 6,236 ayahs, with `ignorePrefixes` (`A'udhu` / `Basmala`), `useAdaptiveErrorRatio`, `allowSuffixFallback`, and `ayahFilter` scoping for hands-free page tracking.
+- **Headless Event Stream:** Emits ordered `RecitationEvent` packets (`WordPlacementEvent`, `WordVerdictEvent`, `AyahCompletedEvent`, `TrackCompletedEvent`, `AutoReanchorEvent`) resolved via `scorer.keyOf(index, trackId: event.trackId)`, plus typed `QuranTarteelException` errors.
 
 ---
 
@@ -128,10 +119,12 @@ scorer.setTargetAyah(1, 1);
 scorer.onEvent.listen((RecitationEvent event) {
   switch (event) {
     case WordPlacementEvent():
-      // cursor placement: event.surah, event.ayah, event.wordInAyah
+      final key = scorer.keyOf(event.wordIndex, trackId: event.trackId);
+      // cursor placement: key?.surah, key?.ayah, key?.word (1-based)
     case WordVerdictEvent():
       // grading verdict: event.verdict, event.tajweedErrors
     case AyahCompletedEvent():
+    case TrackCompletedEvent():
     case AutoReanchorEvent():
       break;
   }
@@ -205,7 +198,8 @@ final transcriptSub = TajweedTakeDecoder.decodeSessionStream(
 });
 
 search.onSearchResult.listen((VoiceSearchResult? result) {
-  final top = result?.topMatch; // surah, ayah, wordIdx, score, isUnique
+  final isUnique = result?.isUnique ?? false;
+  final top = result?.topMatch; // surah, ayah, wordIdx, startAyah, endAyah, startWordIdx, endWordIdx, distance, score
 });
 ```
 
@@ -229,13 +223,13 @@ search.onSearchResult.listen((VoiceSearchResult? result) {
 
 ## Core Invariants (Production & AI Integration)
 
-If you wire `quran_tarteel` + `quranlab_tajweedformer` in a real app (or with an AI coding agent), follow these 5 rules strictly:
+See **[doc/AI_INTEGRATION_GUIDE.md](https://github.com/Iam-Muslim/Quran-tarteel/blob/subhan-ALLAH/doc/AI_INTEGRATION_GUIDE.md)** for full details. In short:
 
-1. **Keep the ASR stream continuous during recitation:** Never call `scorer.resetBuffer()` (or `session.reset()`) on silence, periodic timers, chunk boundaries, breathing pauses, or normal ayah-to-ayah transitions (`setTargetAyah` / `skipTo` already manage internal cursor state). Only reset buffers when starting/stopping a session or manually jumping/seeking to another ayah.
-2. **Run page re-anchor only when unanchored (`selectedAyah == null`):** Once a user is anchored on an ayah, let `QuranScorer` handle normal forward progression, and rely only on Surah-wide `AutoReanchorController` (100-phoneme stall recovery) if they get stuck.
-3. **Serialize native SDK lifecycle & fence stale streams:** Serialize `create` / `model` / `open` / `dispose` under one async lock with `.timeout(...)`, and stamp each session with an incrementing epoch (`minAcceptedEpoch`) so late stream packets or app-fallback restarts never corrupt the active `QuranScorer`.
-4. **Report `session.reportRecited(...)` before `session.finish()`:** Send the matched ayah range for usage attribution while the `TajweedSession` is still open.
-5. **Mute mic input during UI cues & tune DSP per playback state:** Drop or attenuate outgoing frames during chime/prompt playback (`muteFor(...)`) over `model.session()` + `pumpPcm16`, and keep Android/iOS mic DSP flags (`autoGain`, `echoCancel`, `noiseSuppress`) `false` during solo recitation (switching to `voiceCommunication` / AEC only while app audio plays over speaker).
+1. **Keep the ASR stream continuous during recitation:** Never call `scorer.resetBuffer()` on silence, chunk boundaries, breathing pauses, or normal ayah/page progression (`setTargetAyah`, `setTargetWord`, and `jumpToWord` manage cursor state). Reset only on start/stop, manual jumps, or voice-discovery handoff.
+2. **Run page re-anchor only when unanchored:** Once locked onto an ayah, let `QuranScorer` advance continuously and use active-track `AutoReanchorFinder` only for long stalls.
+3. **Serialize native SDK lifecycle & fence stale streams:** Guard `create`/`model`/`open`/`dispose` under one async lock with `.timeout(...)`, and filter late chunks by stream epoch.
+4. **Report `session.reportRecited(...)` before `session.finish()`** while the `TajweedSession` is still open.
+5. **Mute mic input during UI cues & disable solo DSP:** Drop outgoing frames during playback cues over `model.session()` + `pumpPcm16`, and keep `autoGain`, `echoCancel`, `noiseSuppress` `false` during solo recitation.
 
 ---
 

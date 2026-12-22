@@ -43,8 +43,7 @@ class DictationSequencer {
   int _lastReanchorAttemptLen = -1;
 
   int targetWordCursor = 0;
-  final Set<int> committedGreenWords = {};
-  final Set<int> committedRedWords = {};
+  final Map<int, WordEvaluationVerdict> _committedVerdicts = {};
   final Map<int, int> _wordGenerations = {};
   final List<
       ({
@@ -254,17 +253,14 @@ class DictationSequencer {
 
   Map<int, int> _invalidateFrom(int fromWordIndex) {
     final Map<int, int> newGenerations = {};
-    final Set<int> invalidated = {
-      ...committedGreenWords.where((w) => w >= fromWordIndex),
-      ...committedRedWords.where((w) => w >= fromWordIndex),
-    };
+    final invalidated =
+        _committedVerdicts.keys.where((w) => w >= fromWordIndex).toList();
     for (final w in invalidated) {
       final int nextGen = (_wordGenerations[w] ?? 1) + 1;
       _wordGenerations[w] = nextGen;
       newGenerations[w] = nextGen;
     }
-    committedGreenWords.removeWhere((w) => w >= fromWordIndex);
-    committedRedWords.removeWhere((w) => w >= fromWordIndex);
+    _committedVerdicts.removeWhere((w, _) => w >= fromWordIndex);
     _pendingQalqalah.removeWhere((p) => p.wordId >= fromWordIndex);
     return newGenerations;
   }
@@ -303,8 +299,7 @@ class DictationSequencer {
     trackCharRuleClasses = cmd.charRuleClasses;
     trackWordForms = cmd.wordForms;
 
-    committedGreenWords.clear();
-    committedRedWords.clear();
+    _committedVerdicts.clear();
     _wordGenerations.clear();
     _clearSegmentStream();
     _targetEpoch = cmd.targetEpoch;
@@ -362,8 +357,7 @@ class DictationSequencer {
     _processSequence();
     if (_isFinal && targetWordCursor > 0) {
       final int lastWord = targetWordCursor - 1;
-      if (committedGreenWords.contains(lastWord) ||
-          committedRedWords.contains(lastWord)) {
+      if (_committedVerdicts.containsKey(lastWord)) {
         onEvent(
           StreamFinalizedEvent(
             trackId: trackId,
@@ -426,9 +420,8 @@ class DictationSequencer {
     int anchorOffset,
     VariantMatchResult matchInfo,
   ) {
-    if (committedGreenWords.contains(w)) return;
-    committedGreenWords.add(w);
-    committedRedWords.remove(w);
+    final prev = _committedVerdicts[w];
+    if (prev != null && prev != WordEvaluationVerdict.skipped) return;
     final int generation = _wordGenerations.putIfAbsent(w, () => 1);
     final result = matchInfo.result;
     final List<WordTajweedRule> expectedWordRules =
@@ -475,6 +468,7 @@ class DictationSequencer {
     final verdict = hasTajweedErrors
         ? WordEvaluationVerdict.tajweedWarning
         : WordEvaluationVerdict.correct;
+    _committedVerdicts[w] = verdict;
 
     final double startTs = result.timestamps.isNotEmpty
         ? result.timestamps.first
@@ -574,28 +568,17 @@ class DictationSequencer {
     targetWordCursor = anchorWord + 1;
   }
 
-  bool _confirmChainAfter(
-    int w,
-    int nextAsrOffset, {
-    int requiredWords = 1,
-  }) {
-    int offset = nextAsrOffset;
-    for (int step = 1; step <= requiredWords; step++) {
-      final int checkWord = w + step;
-      if (checkWord >= _wordCount || offset >= currentSegmentAsrText.length) {
-        return false;
-      }
-      final nextRes = _matchWordSlice(
-        checkWord,
-        offset,
-        strictSkip: true,
-      )?.result;
-      if (nextRes == null || nextRes.tokensConsumed <= 0 || nextRes.matchStart > 2) {
-        return false;
-      }
-      offset += nextRes.tokensConsumed;
+  bool _confirmChainAfter(int w, int nextAsrOffset) {
+    final int checkWord = w + 1;
+    if (checkWord >= _wordCount || nextAsrOffset >= currentSegmentAsrText.length) {
+      return false;
     }
-    return true;
+    final nextRes = _matchWordSlice(
+      checkWord,
+      nextAsrOffset,
+      strictSkip: true,
+    )?.result;
+    return nextRes != null && nextRes.tokensConsumed > 0 && nextRes.matchStart <= 2;
   }
 
   VariantMatchResult? _matchConfirmedAnchor(
@@ -610,8 +593,7 @@ class DictationSequencer {
     if (disallowSkippedCons && anchorRes.skippedCons > 0) return null;
 
     final int afterK = asrCharAnchor + anchorRes.tokensConsumed;
-    final bool isLastInTrack = w + 1 >= _wordCount;
-    if (!isLastInTrack && !_confirmChainAfter(w, afterK)) {
+    if (!_confirmChainAfter(w, afterK)) {
       return null;
     }
     return anchorInfo;
@@ -669,6 +651,7 @@ class DictationSequencer {
       if (waiting) continue;
       _pendingQalqalah.removeAt(i);
       if (added.isNotEmpty) {
+        _committedVerdicts[p.wordId] = WordEvaluationVerdict.tajweedWarning;
         _emitVerdict(
           p.wordId,
           p.gen,
@@ -695,15 +678,20 @@ class DictationSequencer {
     final int wordCount = _wordCount;
     final int maxLookaheadWords = config.policy.maxLookaheadWords;
     final int maxLookbackWords = config.policy.maxLookbackWords;
+    final lookbackTargets = config.policy.lookbackTargetVerdicts;
+    final bool canLookback = maxLookbackWords > 0 && lookbackTargets.isNotEmpty;
 
     while (asrCharAnchor < currentSegmentAsrText.length &&
-        targetWordCursor < wordCount) {
+        targetWordCursor <= wordCount) {
       final int cursor = targetWordCursor;
-      final VariantMatchResult? m0Info = _matchWordSlice(
-        cursor,
-        asrCharAnchor,
-        strictSkip: false,
-      );
+      final bool atEnd = cursor >= wordCount;
+      final bool canReanchor = config.enableAutoReanchor &&
+          (!atEnd || config.reanchor.allowBackward);
+      if (atEnd && !canLookback && !canReanchor) break;
+
+      final VariantMatchResult? m0Info = atEnd
+          ? null
+          : _matchWordSlice(cursor, asrCharAnchor, strictSkip: false);
       final bool m0ExactCons = m0Info != null &&
           m0Info.result.consEdits == 0 &&
           m0Info.result.skippedCons == 0;
@@ -743,28 +731,45 @@ class DictationSequencer {
 
       if (committed) continue;
 
-      bool rewound = false;
-      if (maxLookbackWords > 0 && committedRedWords.isNotEmpty) {
+      bool lookedBack = false;
+      if (canLookback) {
         for (
           int back = 1;
           back <= maxLookbackWords && cursor - back >= 0;
           back++
         ) {
           final int w = cursor - back;
-          if (!committedRedWords.contains(w) &&
-              !committedRedWords.contains(w + 1)) {
+          final prevVerdict = _committedVerdicts[w];
+          if (prevVerdict == null || !lookbackTargets.contains(prevVerdict)) {
             continue;
           }
 
+          final bool strictLookback =
+              prevVerdict == WordEvaluationVerdict.correct;
           final anchorInfo = _matchConfirmedAnchor(
             w,
-            disallowSkippedCons: m0Info != null,
+            disallowSkippedCons: m0Info != null || strictLookback,
           );
           if (anchorInfo == null) continue;
 
+          bool forwardInScope = false;
+          for (int f = maxLookaheadWords + 1;
+              f <= maxLookbackWords && cursor + f < wordCount;
+              f++) {
+            if (_matchConfirmedAnchor(
+                  cursor + f,
+                  disallowSkippedCons: true,
+                ) !=
+                null) {
+              forwardInScope = true;
+              break;
+            }
+          }
+          if (forwardInScope) break;
+
           final newGenerations = _invalidateFrom(w);
           _log(
-            () => 'Local rewind $cursor -> $w (track=$trackId)',
+            () => 'Local lookback $cursor -> $w (track=$trackId)',
             level: QuranTarteelLogLevel.info,
             tag: 'Reanchor',
           );
@@ -776,18 +781,18 @@ class DictationSequencer {
             newGenerations: newGenerations,
           );
           _commitM0(w, anchorInfo);
-          rewound = true;
+          lookedBack = true;
           break;
         }
       }
-      if (rewound) continue;
+      if (lookedBack) continue;
 
       if (m0Info != null) {
         _commitM0(cursor, m0Info);
         continue;
       }
 
-      if (config.enableAutoReanchor) {
+      if (canReanchor) {
         final int oldCursor = targetWordCursor;
         _attemptAutoReanchor();
         if (targetWordCursor != oldCursor) {
@@ -888,10 +893,8 @@ class DictationSequencer {
     String asrSkipped = '',
     String? rejectReason,
   }) {
-    if (committedRedWords.contains(w) || committedGreenWords.contains(w)) {
-      return;
-    }
-    committedRedWords.add(w);
+    if (_committedVerdicts.containsKey(w)) return;
+    _committedVerdicts[w] = WordEvaluationVerdict.skipped;
     final int generation = _wordGenerations.putIfAbsent(w, () => 1);
 
     final String refText = _getWordReference(w);

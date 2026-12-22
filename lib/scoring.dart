@@ -20,6 +20,7 @@ export 'src/config.dart'
         TrackerConfig;
 export 'src/core_types.dart'
     show
+        WordEvaluationVerdict,
         QuranTarteelLogLevel,
         QuranTarteelLog,
         QuranTarteelErrorCode,
@@ -32,7 +33,6 @@ export 'src/core_types.dart'
         TranscriptionResult;
 export 'src/dictation/worker.dart'
     show
-        WordEvaluationVerdict,
         AyahCompletionReason,
         RecitationEvent,
         WordEvent,
@@ -100,7 +100,7 @@ class QuranScorer {
 
   /// Single ordered broadcast stream of [RecitationEvent]s
   /// ([WordPlacementEvent], [WordVerdictEvent], [AutoReanchorEvent],
-  /// [AyahCompletedEvent]).
+  /// [AyahCompletedEvent], [TrackCompletedEvent]).
   Stream<RecitationEvent> get onEvent => _eventController.stream;
 
   /// Broadcast stream of opt-in diagnostic logs emitted when
@@ -249,10 +249,8 @@ class QuranScorer {
         }
         _trackCompleted = false;
         _emitPublic(event);
-      case AyahCompletedEvent():
-        _emitPublic(event);
-      case TrackCompletedEvent():
-        _emitPublic(event);
+      case AyahCompletedEvent() || TrackCompletedEvent():
+        break; // Emitted only by QuranScorer, never by the worker.
       case StreamFinalizedEvent():
         if (_isStale(event.targetEpoch, event.trackId)) return;
         final key = keyOf(event.lastWordIndex);

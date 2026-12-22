@@ -1,6 +1,12 @@
 // lib/src/core_types.dart
 // Typed domain codes, phonetic predicates, and acoustic frames.
 
+enum WordEvaluationVerdict {
+  correct,
+  tajweedWarning,
+  skipped,
+}
+
 enum QuranTarteelLogLevel {
   debug,
   info,

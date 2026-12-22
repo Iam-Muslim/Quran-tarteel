@@ -69,7 +69,15 @@ class AutoReanchorFinder {
 
     candidateWords.sort((a, b) {
       if (a.dist != b.dist) return a.dist.compareTo(b.dist);
-      return a.wordIndex.compareTo(b.wordIndex);
+      final aSelf = a.wordIndex == targetWordCursor;
+      final bSelf = b.wordIndex == targetWordCursor;
+      if (aSelf != bSelf) return aSelf ? -1 : 1;
+      final aFwd = a.wordIndex > targetWordCursor;
+      final bFwd = b.wordIndex > targetWordCursor;
+      if (aFwd != bFwd) return aFwd ? -1 : 1;
+      return (a.wordIndex - targetWordCursor)
+          .abs()
+          .compareTo((b.wordIndex - targetWordCursor).abs());
     });
     final best = candidateWords[0];
     if (reanchor.allowBackward

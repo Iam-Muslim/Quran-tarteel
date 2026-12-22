@@ -30,7 +30,6 @@ Notes on SDK behavior:
 Use when building from scratch with `quranlab_tajweedformer` + `quran_tarteel.dart`.
 
 ```dart
-import 'package:flutter/services.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
 // 1. Initialize SDK once (e.g. app startup)
@@ -62,8 +61,10 @@ scorer.onEvent.listen((RecitationEvent event) {
       // Sets word verdict / tajweedErrors (never moves cursor)
     case AyahCompletedEvent():
       // Ayah boundary / stream final completion
+    case TrackCompletedEvent():
+      // Final segment reached the last word of activeTrack
     case AutoReanchorEvent():
-      // Local rewind or global Surah re-anchor
+      // Local lookback or active-track re-anchor
   }
 });
 
@@ -211,11 +212,13 @@ scorer.feedTranscript(transcriptionResult);
 
 | Method | Effect |
 | :--- | :--- |
-| `setTargetSurah(int surah, {int startGlobalWord = 0})` | Loads Surah phonemes and Tajweed rules into the worker and resets the segment cursor. |
-| `setTargetAyah(int surah, int ayah)` | Loads Surah if needed and jumps to the first word of 1-based `ayah`. |
-| `setTargetWord({required int surah, required int ayah, required int wordIndex})` | Jumps to 0-based `wordIndex` within 1-based `(surah, ayah)`. |
-| `jumpToWord(int globalWordIndex)` | Seeks cursor within active Surah (`0 <= index <= surahWords.length`) and clears pending words from `>= index`. |
-| `resetBuffer()` | Starts a new ASR transcript buffer segment while keeping committed Surah word progress intact. |
+| `setTargetTrack(QuranTrack track, {int startWordIndex = 0})` | Loads any contiguous `QuranTrack` (single surah, multi-surah range, or custom) into the worker and resets the segment cursor. |
+| `setTargetRange(QuranWordKey start, QuranWordKey end, {int startWordIndex = 0})` | Loads a contiguous 1-based `[start, end]` range across ayahs or surahs. |
+| `setTargetSurah(int surahNumber, {int startGlobalWord = 0})` | Loads Surah phonemes and Tajweed rules into the worker and resets the segment cursor. |
+| `setTargetAyah(int surahNumber, int ayahNumber)` | Loads Surah if needed and jumps to the first word of 1-based `ayahNumber`. |
+| `setTargetWord(QuranWordKey key)` | Targets 1-based `QuranWordKey` (`(surah: s, ayah: a, word: w)`). Jumps within `activeTrack` if present; otherwise loads that Surah. |
+| `jumpToWord(int wordIndex)` | Seeks cursor within `activeTrack` (`0 <= wordIndex <= activeTrack.wordCount`) and clears committed/pending state from `>= wordIndex`. |
+| `resetBuffer()` | Starts a new ASR transcript buffer segment while keeping committed active-track word progress intact. |
 | `setTajweedMode(bool active)` | Toggles Tajweed evaluation at runtime. |
 | `updateConfig(TrackerConfig newConfig)` | Updates speed, strictness, policy, reanchor, and Tajweed config at runtime. |
 | `updateTajweedConfig(TajweedConfig newTajweedConfig)` | Updates only Tajweed toggles/threshold at runtime. |
@@ -245,10 +248,10 @@ Fields:
 - `recitationSpeed` (`RecitationSpeed`: `fast`, `normal`, `slow`): Selects harakat duration thresholds in `TajweedEngine`. Separate from `matchingStrictness`.
 - `matchingStrictness` (`MatchingStrictness`: `strict`, `general`): Selects the `MatchingPolicy` preset (when `policy` is `null`).
 - `policy` (`MatchingPolicy?`): Explicit alignment cost and edit-cap overrides.
-- `enableAutoReanchor` (`bool`, default `false`): Enables forward recovery when dictation stalls.
+- `enableAutoReanchor` (`bool`, default `false`): Enables active-track recovery when dictation stalls (bidirectional by default via `ReanchorPolicy.allowBackward`).
 - `reanchorStallThreshold` (`int`, default `100`): Minimum unconsumed phonetic chars before auto-reanchor probes.
 - `reanchor` (`ReanchorPolicy`): Fine-grained query window and ambiguity thresholds.
-- For initial hands-free Mushaf page entry, multi-Surah pages, backward page jumps, or short-verse lookup (outside single-Surah forward recovery), pair `QuranScorer` with scoped `VoiceSearchController` (`ayahFilter` & `minLength`) — see **[Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md)** and **[Hands-Free Per-Page Auto-Reanchor](HANDS_FREE_PAGE_REANCHOR.md)**.
+- For initial hands-free Mushaf page entry, multi-Surah pages, or short-verse lookup (outside active-track recovery), pair `QuranScorer` with scoped `VoiceSearchController` (`ayahFilter` & `minLength`) — see **[Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md)** and **[Hands-Free Per-Page Auto-Reanchor](HANDS_FREE_PAGE_REANCHOR.md)**.
 - `tajweed` (`TajweedConfig`): Per-rule toggles and `qalqalahTau`.
 
 ### `MatchingPolicy` Defaults by `MatchingStrictness`
@@ -259,6 +262,7 @@ Fields:
 | `maxVowelEdits` | `10` | `2` |
 | `maxLookaheadWords` | `3` | `3` |
 | `maxLookbackWords` | `8` | `8` |
+| `lookbackTargetVerdicts` | `{skipped, tajweedWarning}` | `{skipped, tajweedWarning}` |
 | `vowelEditCost` | `1.35` | `1.35` |
 | `vowelSubCost` | `0.65` | `0.65` |
 | `longToShortCost` | `0.70` | `0.70` |
@@ -267,7 +271,15 @@ Fields:
 
 > **Recommendation for developers:** Default to `TrackerConfig.general(...)` for most users. Switch to `TrackerConfig(matchingStrictness: MatchingStrictness.strict, ...)` for professional/slow recitation or strict word-by-word grading where wrong words must not pass as green. Custom callers can pass a custom `MatchingPolicy(...)` if needed.
 >
-> **Disabling local backward rewind:** Setting `maxLookbackWords: 0` disables local backward rewind cleanly — no separate boolean flag is needed. **Recommendation:** set `maxLookbackWords: 0` (keep it disabled) if you want predictable forward-only tracking without automatic backward jumps or cleared highlights (e.g., grading/exam flows, or apps that handle retries manually). Only leave it non-zero (default `8`) if your app specifically wants the tracker to rewind and re-grade skipped words when a reciter re-reads them. Note that `maxLookbackWords: 0` only turns off *local* rewind; if `enableAutoReanchor` is `true`, set `ReanchorPolicy(allowBackward: false)` as well to prevent global backward jumps.
+> **Local lookback (`maxLookbackWords` & `lookbackTargetVerdicts`):** When enabled, if a reciter re-reads a previously committed eligible word within `1..maxLookbackWords` as a strict 2-word pair `(w, w+1)` (and no forward pair matches inside the same lookback scope), the engine jumps back to `w`, invalidates words `>= w`, emits `AutoReanchorEvent` with incremented `newGenerations`, and re-commits from `w`.
+> - **Recommendation:** set `maxLookbackWords: 0` (keep it **off**) for predictable forward-only tracking without automatic backward jumps or cleared highlights (e.g., exam/grading flows, or apps handling retries manually).
+> - **Choosing `lookbackTargetVerdicts`:**
+>   - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning}` — red (skipped) and tajweed warnings only (**default**)
+>   - `{WordEvaluationVerdict.skipped}` — red (skipped) words only
+>   - `{WordEvaluationVerdict.tajweedWarning}` — tajweed warnings only
+>   - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning, WordEvaluationVerdict.correct}` — all verdicts including green
+>   - `{}` — disabled
+> - Note: `maxLookbackWords: 0` only turns off *local* lookback; if `enableAutoReanchor` is `true`, set `ReanchorPolicy(allowBackward: false)` as well to prevent global backward jumps.
 
 Matching invariant:
 - `QuranDictationMatcher` evaluates words (plus alternate Tajweed/Waqf/Wasl pronunciations from `words_phonemes.json` via `VariantWordMatcher`) using token-level edits (`longToShortCost`, `vowelEditCost`, `vowelSubCost`, `consonantEditCost`), enforcing `maxConsonantEdits`, `maxVowelEdits`, and `maxTotalCost`.
@@ -345,56 +357,9 @@ try {
 
 ## 7. Production Integration & Lifecycle Guardrails
 
-When shipping a production Flutter app (for example supporting fast take switching, audio cues, WebRTC rooms, or offline fallback), follow these battle-tested patterns around `quran_tarteel` and `quranlab_tajweedformer` (without adding third-party audio/networking dependencies to `quran_tarteel` itself).
+Package boundaries:
+- **`quran_tarteel`:** `QuranScorer`, `VoiceSearchController`, `AutoReanchorFinder`, `TajweedTakeDecoder`, `TajweedSessionBinder`.
+- **`quranlab_tajweedformer`** (re-exported by `quran_tarteel.dart`): `TajweedClient`, `TajweedModel`, `TajweedSession`.
+- **Host app:** Mic capture (`model.listen()` or `record`), audio cue muting, DSP switching, native lifecycle locking, stale-epoch filtering, and fallback ASR wiring.
 
-### Package Boundaries (`quran_tarteel` vs `quranlab_tajweedformer` vs App Audio)
-
-| Concern | Owned By | Why |
-| :--- | :--- | :--- |
-| Alignment, `QuranScorer`, `VoiceSearchController`, `AutoReanchorFinder`, `TajweedTakeDecoder`, `TajweedSessionBinder` | `quran_tarteel` | Core engine & SDK result normalization. |
-| `TajweedClient`, `TajweedModel`, `TajweedSession` | `quranlab_tajweedformer` (re-exported by `package:quran_tarteel/quran_tarteel.dart`) | Apps only need `quran_tarteel` in `pubspec.yaml` unless needing pure-Dart `scoring.dart` alone. |
-| Mic capture (`model.listen()` or `record`), audio cue muting, WebRTC DSP switching, retry/fallback UI, key storage | **Your App** | Keeps `quran_tarteel` decoupled from app UI, recorder plugins, and fallback ASR engines. |
-
-> **Pure-Dart / Custom ASR apps:** Import `package:quran_tarteel/scoring.dart` instead of `package:quran_tarteel/quran_tarteel.dart` if you drive `QuranScorer` and `VoiceSearchController` from an external recognizer.
-
-### 1. Native Lifecycle Serialization, Timeouts & Stale-Epoch Filtering
-
-Rapid stop/start cycles, screen disposal, or key switches can race native `TajweedClient` / `TajweedModel` create and close calls:
-
-- **Serialize native lifecycle ops** through a process-wide async lock queue (`_withNativeLock`), including `_pendingClientClose` awaits before reopening `TajweedClient.create(...)`.
-- **Attach explicit `.timeout(...)` guards** around `client.storage()`, `client.model()`, `model.listen()` / `model.session()`, `session.finish()`, and `session.cancel()` (calling `client.cancelDownload()` or closing timed-out clients safely on timeout or late disposal).
-- **Guard streams with `minAcceptedEpoch`:**
-  - Increment `_streamEpoch` on every take reset.
-  - On **hard reset / manual ayah switch / dispose** (`resetBuffer()`), set `_minAcceptedEpoch = _streamEpoch` immediately and drop any buffered events whose `streamEpoch < _minAcceptedEpoch` so trailing frames from the previous ayah never highlight words in the new ayah.
-  - On **soft end-of-take flush** (`flushThenReset()`), increment `_streamEpoch` for the *next* take while leaving `_minAcceptedEpoch` behind until the old take's `session.finish()` final heads arrive (`epoch >= _minAcceptedEpoch`).
-
-### 2. Continuous-Session Buffer Discipline
-
-- **Never call `scorer.resetBuffer()` mid-recitation**, on breathing pauses, on normal ayah transitions, or when crossing a Mushaf page naturally.
-- Only call `scorer.resetBuffer()` when:
-  1. Stopping the recitation session,
-  2. Manually selecting/jumping to a different ayah (`setTargetWord`), or
-  3. Explicitly resetting for a brand-new discovery take.
-
-### 3. Reporting Recited Range (`session.reportRecited`)
-
-During a continuous SDK take, track `(surah, minAyah, maxAyah)` across the initial target and every `WordPlacementEvent` emitted by `QuranScorer`. Before calling `await session.finish()` on flush:
-
-```dart
-await session.reportRecited(
-  surah: takeSurah,
-  ayahFrom: takeMinAyah,
-  ayahTo: takeMaxAyah,
-);
-final heads = await session.finish();
-```
-
-In `quranlab_tajweedformer` 4.1+, reporting the active `(surah, ayahFrom..ayahTo)` range avoids unnecessary full-Mushaf post-take search work when closing a take. (Skip `reportRecited` on voice-search takes where no range is settled yet.)
-
-### 4. Custom PCM (`model.session()`) Audio Recipes
-
-If you feed mic PCM manually via Mode C (`model.session()` + `record` or platform audio):
-
-- **Cue-playback software muting (`muteFor(duration)`):** Whenever the app plays a beep, gentle alert, or reference ayah audio clip through the speaker, zero out or drop captured PCM frames for the cue duration (plus trailing acoustic decay) inside your audio processor so playback audio never enters TajweedFormer and causes phantom matches.
-- **Dynamic DSP switching (Solo vs Live Call/WebRTC):** Record with clean `AndroidAudioSource.unprocessed` (echo suppression / noise suppression disabled) during solo recitation so held **Madd**, **Ghunnah**, and **Qalqalah** acoustic envelopes aren't distorted by hardware AGC/NS. Switch to `AndroidAudioSource.voiceCommunication` + `echoCancel: true` only when joining an active two-way WebRTC call.
-- **Offline Fallback Abstraction:** Wrap `QuranScorer` + SDK/ASR behind a small engine interface in your app. If TajweedFormer cannot initialize offline or times out, swap to your fallback ASR implementation while keeping the exact same `QuranScorer`, UI state, and Mushaf highlighting pipeline unchanged.
+For the full DO/DON'T checklist, continuous buffer rules, `session.reportRecited(...)` timing, and custom PCM DSP recipes, see **[AI Agent & Developer Integration Guide](AI_INTEGRATION_GUIDE.md)**.

@@ -8,12 +8,6 @@ import '../tajweed/tajweed_types.dart';
 import 'worker_transport_io.dart'
     if (dart.library.js_interop) 'worker_transport_web.dart';
 
-enum WordEvaluationVerdict {
-  correct,
-  tajweedWarning,
-  skipped,
-}
-
 enum AyahCompletionReason {
   nextAyahStarted,
   streamFinal,
