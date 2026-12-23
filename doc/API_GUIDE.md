@@ -274,9 +274,19 @@ Verified against `lib/src/config.dart` and `lib/src/dictation/word_matcher.dart`
 Runtime matching rules in `QuranDictationMatcher`:
 - **Both presets** keep **free leading skip** (`dp[i * stride] = 0.0`) so extra leading audio does not stall alignment.
 - **`general`:** Enforces a length-based hard consonant cap `min(maxConsonantEdits, refCons ~/ 4)` (`0` for 1–3 consonants, `1` for 4–7, `2` for 8+), and rescues up to **1** consonant substitution per word when the model's `altProbs` gives probability `>= 0.20` to the expected consonant.
-- **`strict`:** Zero consonant edits, zero vowel edits, `maxTotalCost: 0.0`, no `altProbs` rescue, and rejects trailing vowel tokens immediately after a matched word (`trailingVowel`).
+- **`strict`:** Zero consonant edits, zero vowel edits, `maxTotalCost: 0.0`, no `altProbs` rescue, and rejects trailing vowel tokens immediately after a matched word (`trailingVowel`). When stopped (`!speech || isFinal`), allows dropping a single non-doubled trailing short vowel (waqf) if `refCons >= 2`; while `speech == true`, holds prefix-extension matches so a shorter word does not commit mid-word.
 - **Skipped/red words:** Emit `WordEvaluationVerdict.skipped`, `isStructuralSkip: true`, `skipReason` (`SkipReason.skipped` or `SkipReason.mismatch`), raw tj3 `cleanAsr`, and `tajweedErrors: null` — see [Skipped & Mismatch Word Handling](SKIPPED_AND_MISMATCH_HANDLING.md).
 - **Local lookback:** Recommend `MatchingPolicy(maxLookbackWords: 0)` for predictable forward-only tracking (pair with `ReanchorPolicy(allowBackward: false)` if `enableAutoReanchor: true`). Details and `lookbackTargetVerdicts` options: [Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md#2-auto-reanchor-autoreanchorfinder--local-lookback).
+
+### Debug Log Legend (`enableDebugLogs: true`)
+
+| Marker | Meaning |
+| :--- | :--- |
+| `✓` (green) | Matched word (`vN` only for variants, `asr=` only when different from `ref=`, `waqf`, `skip=`, `edits=c/v`, `cost=`, `sp=0`, `final`). |
+| `⚠` (yellow) | Matched word with Tajweed warning (`tj=[...]`), deferred Qalqalah failure (`rev=2`), or slow `syncStream`. |
+| `✗` (red) | Skipped/mismatched word (`skipped`/`mismatch`, optional `reason=`, `got=`, `-> wN`) or load error. |
+| `↻` (green) | Active-track `AutoReanchor` or local `Lookback`. |
+| `•` (cyan) | Lifecycle & speech edge (`Init`, `Config`, `Track`, `Jump`, `tajweed=`, `sp 0->1`, `sp 1->0 rem="..."`). |
 
 `QuranDictationMatcher` evaluates canonical words plus alternate Tajweed/Waqf/Wasl pronunciations from `words_phonemes.json` via `VariantWordMatcher`.
 

@@ -16,7 +16,8 @@ final search = VoiceSearchController(
   repository: repo,
   // Optional: strip Isti'adha / Basmala prefixes when user starts with them
   ignorePrefixes: const [
-    'a3uuTHubillaahiminashshayTaanirrajiim', // normalized against coreCodeMask at load time
+    'ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم', // tj3 Isti'adha, normalized against coreCodeMask
+    'بiسمiلaaهiرaحمaaنiرaحiiم', // tj3 Basmala (from 1:1)
   ],
   useAdaptiveErrorRatio: true,
   allowSuffixFallback: true,

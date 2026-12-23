@@ -23,10 +23,22 @@
 
 ---
 
-`quran_tarteel` (`2.0.0`) provides the headless engine for Tarteel-style Quran apps — real-time Tajweed grading, strict Hifz/memorization checking, live word-by-word follow-along, mistake/skip detection, hands-free Mushaf page tracking, and recite-to-navigate voice search — while your app owns Mushaf UI, page layouts, audio capture, and SDK lifecycle.
+| Tajweed Grading | Strict Hifz Mode | 6,236-Ayah Voice Search | 100% On-Device |
+| :---: | :---: | :---: | :---: |
+| Madd, Qalqalah, Ghunnah, Shaddah, Tashkeel & letter swaps | Zero-tolerance word checking with stopped-waqf support | Myers 64-bit fuzzy search & hands-free page discovery | Offline `Isolate` DP engine powered by TajweedFormer V4 |
+
+`quran_tarteel` (`2.0.0`) is the headless engine for Tarteel-style Quran apps — your app owns Mushaf UI, page layouts, audio capture, and SDK lifecycle.
+
+```text
+[01:45:33.690][Seq] ✓ w331 ref="فaكaaنa"
+[01:45:40.410][Seq] ✓ w344 ref="تaقu" asr="تaق" waqf sp=0
+[01:45:43.272][Seq] ✗ w350 ref="لiغaدi" mismatch reason=consEdits(1>0) got="لiغaضiu" -> w351
+[01:45:45.120][Seq] ⚠ w340 ref="ظaaلiمiiن" tj=[madd:underheld(0.22s/0.40s)]
+[01:45:50.100][Seq] ↻ Reanchor 12->45 dist=1 off=3
+```
 
 - **Real-Time Tajweed Grading (`TajweedEngine` & `TajweedConfig`):** Deterministic on-device checks from bundled `assets/words_phonemes.json` for **Madd** (`1..7`, duration by `RecitationSpeed`), **Qalqalah** (`8`, neural burst scoring via `attr_qalqalah` + `revision: 2`), **Shaddah** (`9`), **Ghunnah** (`10`), **Plain Letters** (`11`), **Tashkeel** (short vowel errors), and **Letter Swaps** — emitted as prioritized `ReciterError` diagnostics.
-- **Word Matching & Hifz Checking (`QuranScorer`):** Background-worker DP alignment (`Isolate` on IO, in-process on Web) with pronunciation variants, contiguous `QuranTrack` / `setTargetRange`, two explicit presets (`strict` for zero-tolerance Hifz/exact grading; `general` for fluent recitation & Tajweed mode), forward lookahead, and optional local lookback (`maxLookbackWords: 0` recommended).
+- **Word Matching & Hifz Checking (`QuranScorer`):** Background-worker DP alignment (`Isolate` on IO, in-process on Web) with pronunciation variants, contiguous `QuranTrack` / `setTargetRange`, two explicit presets (`strict` for zero-tolerance Hifz/exact grading with stopped-waqf support; `general` for fluent recitation & Tajweed mode), forward lookahead, and optional local lookback (`maxLookbackWords: 0` recommended).
 - **Mistake & Skip Diagnostics (`SkipReason`):** Every `WordEvaluationVerdict.skipped` (red) event reports `SkipReason.skipped` or `SkipReason.mismatch` with raw tj3 `cleanAsr` phonemes so apps can show accurate feedback without inventing wrong Arabic words.
 - **Auto-Reanchor (`AutoReanchorFinder`):** Active-track stall recovery with Mutashabihat ambiguity guarding (`enableAutoReanchor`).
 - **Recite-to-Navigate Voice Search (`VoiceSearchController`):** 64-bit Myers fuzzy search (DP fallback on JS/long queries) across all 6,236 ayahs, with `ignorePrefixes`, `useAdaptiveErrorRatio`, `allowSuffixFallback`, and `ayahFilter` for hands-free Mushaf page entry.
@@ -134,7 +146,7 @@ Pick the preset that matches your app — do not leave `general` on if you want 
 
 | Preset | Key Defaults (`MatchingPolicy`) | Best For |
 | :--- | :--- | :--- |
-| **`strict`** | `maxConsonantEdits: 0`, `maxVowelEdits: 0`, `maxTotalCost: 0.0` (rejects `trailingVowel`, no `altProbs` rescue) | **Hifz / memorization checking & strict word-by-word grading** — turns any wrong word, consonant swap, or vowel mistake red immediately. |
+| **`strict`** | `maxConsonantEdits: 0`, `maxVowelEdits: 0`, `maxTotalCost: 0.0` (allows single trailing short-vowel waqf only when stopped, `!speech \|\| isFinal`; rejects `trailingVowel`, no `altProbs` rescue) | **Hifz / memorization checking & strict word-by-word grading** — turns any wrong word, consonant swap, or vowel mistake red immediately. |
 | **`general`** (default) | `maxConsonantEdits: 3`, `maxVowelEdits: 2`, `maxTotalCost: 6.5` (runtime cap `refCons ~/ 4` + 1 `altProbs >= 0.20` rescue) | **Everyday fluent/fast recitation, learners & Tajweed-grading apps** — lets `TajweedEngine` pinpoint specific letter/vowel/duration errors (`ReciterError`) instead of blunt skips. |
 
 Both presets keep free leading skip and are separate from `RecitationSpeed` (`slow`, `normal`, `fast`), which only adjusts Tajweed duration thresholds. Full policy table: [doc/API_GUIDE.md](doc/API_GUIDE.md#4-configuration-reference).
@@ -144,7 +156,7 @@ Both presets keep free leading skip and are separate from `RecitationSpeed` (`sl
 ```dart
 final search = VoiceSearchController(
   repository: repo,
-  ignorePrefixes: const ['a3uuTHubillaahiminashshayTaanirrajiim'],
+  ignorePrefixes: const ['ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم', 'بiسمiلaaهiرaحمaaنiرaحiiم'],
   useAdaptiveErrorRatio: true,
   allowSuffixFallback: true,
 );

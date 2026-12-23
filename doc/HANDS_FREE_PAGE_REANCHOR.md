@@ -67,8 +67,8 @@ final voiceSearch = VoiceSearchController(
   repository: repo,
   // Optional: strip Isti'adha / Basmala before matching page ayahs
   ignorePrefixes: const [
-    'a3uuTHubillaahiminashshayTaanirrajiim',
-    'bismillaahirraHmaanirraHiim',
+    'ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم',
+    'بiسمiلaaهiرaحمaaنiرaحiiم',
   ],
   useAdaptiveErrorRatio: true,
   allowSuffixFallback: true,

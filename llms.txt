@@ -5,7 +5,7 @@
 Package version: `2.0.0` | Dart `^3.11.0` | Flutter `>=3.44.0` | Platforms: Android, iOS, Windows, macOS, Linux, Web.
 
 Key choices:
-- `MatchingStrictness.strict`: Zero-tolerance Hifz / exact word-by-word checking (`maxConsonantEdits: 0`, `maxVowelEdits: 0`, `maxTotalCost: 0.0`, rejects `trailingVowel`).
+- `MatchingStrictness.strict`: Zero-tolerance Hifz / exact word-by-word checking (`maxConsonantEdits: 0`, `maxVowelEdits: 0`, `maxTotalCost: 0.0`, rejects `trailingVowel`; allows single non-doubled trailing short-vowel waqf only when `!speech || isFinal` with `refCons >= 2`).
 - `MatchingStrictness.general` (default): Bounded tolerance for everyday fluent recitation & Tajweed grading (`TajweedEngine` emits specific `ReciterError` diagnostics instead of blunt skips).
 
 Entry points:
