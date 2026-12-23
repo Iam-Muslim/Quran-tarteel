@@ -462,7 +462,7 @@ class TajweedEngine {
     }
 
     if (traceParts != null && traceParts.isNotEmpty) {
-      onDebugLog!('w=$wordId [${traceParts.join(' | ')}]');
+      onDebugLog!('w$wordId ${traceParts.join(' | ')}');
     }
 
     return wordErrors.isEmpty
@@ -597,14 +597,16 @@ class TajweedEngine {
     if (checkDuration && span.rule != null) {
       final rule = span.rule!;
       if (spanDuration == null) {
-        checks?.add('${rule.ruleType.name}:noDur');
+        if (!span.isPlainLetter) checks?.add('${rule.ruleType.name}:noDur');
       } else {
         final double req = rule.getRequiredDuration(recitationSpeed);
         final status = rule.checkDurationStatus(spanDuration, recitationSpeed);
-        checks?.add(
-          '${rule.ruleType.name}:${spanDuration.toStringAsFixed(2)}/${req.toStringAsFixed(2)}:'
-          '${status == TajweedDurationStatus.valid ? 'ok' : status.name}',
-        );
+        if (!span.isPlainLetter || status != TajweedDurationStatus.valid) {
+          checks?.add(
+            '${rule.ruleType.name}:${spanDuration.toStringAsFixed(2)}/${req.toStringAsFixed(2)}:'
+            '${status == TajweedDurationStatus.valid ? 'ok' : status.name}',
+          );
+        }
         if (status == TajweedDurationStatus.underheld ||
             status == TajweedDurationStatus.overheld) {
           errors.add(

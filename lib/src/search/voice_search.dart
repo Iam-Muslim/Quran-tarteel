@@ -278,13 +278,13 @@ class VoiceSearchController {
         ];
         _search = search;
         _log(
-          () => 'Phonetic search index loaded (${repository.surahCount} surahs)',
+          () => '• Index loaded (${repository.surahCount} surahs)',
           level: QuranTarteelLogLevel.info,
         );
       } catch (error) {
         _search = null;
         _log(
-          () => 'Failed to load phonetic search index: $error',
+          () => '✗ Index load failed: $error',
           level: QuranTarteelLogLevel.error,
         );
         rethrow;

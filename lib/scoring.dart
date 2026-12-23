@@ -157,11 +157,28 @@ class QuranScorer {
     _emitLog(
       QuranTarteelLogLevel.info,
       'Scorer',
-      () => 'Initialized (tajweed=$_isTajweed, '
-          'speed=${_config.recitationSpeed.name}, '
-          'strictness=${_config.matchingStrictness.name}, '
-          'autoReanchor=${_config.enableAutoReanchor})',
+      () => '• Init ${_configSummary()}',
     );
+  }
+
+  String _configSummary() {
+    final tj = _config.tajweed;
+    final checks = [
+      if (tj.checkMadd) 'madd',
+      if (tj.checkTashkeel) 'tashkeel',
+      if (tj.checkGhunnah) 'ghunnah',
+      if (tj.checkShaddah) 'shaddah',
+      if (tj.checkQalqalah)
+        'qalqalah(${tj.qalqalahTau?.toStringAsFixed(3) ?? "null"})',
+      if (tj.checkLetterSwap) 'swap',
+      if (tj.checkPlainLetters) 'plain',
+    ];
+    final tjPart =
+        (!_isTajweed || checks.isEmpty) ? 'off' : checks.join(',');
+    return 'mode=${_config.matchingStrictness.name} '
+        'speed=${_config.recitationSpeed.name} '
+        'reanchor=${_config.enableAutoReanchor} '
+        'tj=$tjPart';
   }
 
   void _emitPublic(RecitationEvent event) {
@@ -533,18 +550,16 @@ class QuranScorer {
   /// Updates alignment, speed, and Tajweed policies at runtime.
   void updateConfig(TrackerConfig newConfig) {
     _requireActive();
-    final bool enabledNow = newConfig.enableDebugLogs && !_config.enableDebugLogs;
+    final bool changed = newConfig != _config;
     _config = newConfig;
     if (_isInitialized) {
       _isolate.send(UpdateTrackerConfigCommand(config: newConfig));
     }
-    if (enabledNow) {
+    if (changed && _config.enableDebugLogs) {
       _emitLog(
         QuranTarteelLogLevel.info,
         'Scorer',
-        () => 'Debug logging enabled (speed=${_config.recitationSpeed.name}, '
-            'strictness=${_config.matchingStrictness.name}, '
-            'autoReanchor=${_config.enableAutoReanchor})',
+        () => '• Config ${_configSummary()}',
       );
     }
   }

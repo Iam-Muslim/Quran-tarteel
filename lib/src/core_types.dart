@@ -57,16 +57,19 @@ class QuranTarteelLog {
     final t = timestamp;
     final ts =
         '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}.${_three(t.millisecond)}';
-    final plain = '[$ts][${level.name.toUpperCase()}][$tag] $message';
+    final plain = '[$ts][$tag] $message';
     if (!ansi) return plain;
     final code = switch (level) {
       QuranTarteelLogLevel.error => '31',
       QuranTarteelLogLevel.warning =>
-        message.startsWith('Skipped') ? '31' : '33',
+        message.startsWith('✗') ? '31' : '33',
       QuranTarteelLogLevel.info =>
-        message.startsWith('Auto-reanchored') ? '32' : '36',
-      QuranTarteelLogLevel.debug =>
-        message.startsWith('Matched') ? '32' : '90',
+        message.startsWith('↻') ? '32' : '36',
+      QuranTarteelLogLevel.debug => message.startsWith('✓')
+          ? '32'
+          : message.startsWith('⚠')
+              ? '33'
+              : '90',
     };
     return '\x1B[${code}m$plain\x1B[0m';
   }

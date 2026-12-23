@@ -68,7 +68,7 @@ class DictationSequencer {
   void _log(
     String Function() build, {
     QuranTarteelLogLevel level = QuranTarteelLogLevel.debug,
-    String tag = 'Sequencer',
+    String tag = 'Seq',
   }) {
     if (!config.enableDebugLogs) return;
     onEvent(
@@ -102,7 +102,10 @@ class DictationSequencer {
       case JumpToWordCommand():
         jumpToWord(command);
       case SetTajweedModeCommand(:final isTajweed):
-        this.isTajweed = isTajweed;
+        if (this.isTajweed != isTajweed) {
+          this.isTajweed = isTajweed;
+          _log(() => '• tajweed=$isTajweed', level: QuranTarteelLogLevel.info);
+        }
       case UpdateTrackerConfigCommand(:final config):
         updateConfig(config);
       case StopIsolateCommand():
@@ -310,9 +313,8 @@ class DictationSequencer {
 
     targetWordCursor = cmd.startWordIndex.clamp(0, _wordCount);
     _log(
-      () =>
-          'Track $trackId loaded ($_wordCount words, '
-          'cursor=$targetWordCursor, tajweed=$isTajweed)',
+      () => '• Track t$trackId ${_wordCount}w cursor=$targetWordCursor '
+          'tj=$isTajweed',
       level: QuranTarteelLogLevel.info,
     );
   }
@@ -323,7 +325,7 @@ class DictationSequencer {
     _clearSegmentStream();
     _invalidateFrom(targetWordCursor);
     _log(
-      () => 'Jumped to word $targetWordCursor (track=$trackId)',
+      () => '• Jump w$targetWordCursor',
       level: QuranTarteelLogLevel.info,
     );
   }
@@ -334,6 +336,7 @@ class DictationSequencer {
       _clearSegmentStream();
       _activeSegmentId = cmd.segmentId;
     }
+    final bool prevSpeech = _speech;
     _isFinal = cmd.isFinal;
     _speech = cmd.speech;
 
@@ -359,6 +362,7 @@ class DictationSequencer {
     }
     _resolvePendingQalqalah();
     _processSequence();
+    _logSpeech(prevSpeech);
     if (_isFinal && targetWordCursor > 0) {
       final int lastWord = targetWordCursor - 1;
       if (_committedVerdicts.containsKey(lastWord)) {
@@ -372,15 +376,12 @@ class DictationSequencer {
         );
       }
     }
-    if (sw != null) {
-      sw.stop();
-      if (sw.elapsedMilliseconds >= 50) {
-        _log(
-          () => 'Slow syncStream: ${sw.elapsedMilliseconds}ms '
-              '(asrLen=${cmd.asrText.length}, cursor=$targetWordCursor)',
-          level: QuranTarteelLogLevel.warning,
-        );
-      }
+    if (sw != null && sw.elapsedMilliseconds >= 50) {
+      _log(
+        () => '⚠ Slow sync ${sw.elapsedMilliseconds}ms '
+            'asr=${cmd.asrText.length} w$targetWordCursor',
+        level: QuranTarteelLogLevel.warning,
+      );
     }
   }
 
@@ -482,35 +483,7 @@ class DictationSequencer {
         : 0.0;
     final double score = max(0.0, 1.0 - result.pathCost);
 
-    _log(() {
-      final String chosenRef = matchInfo.variantForm ?? refText;
-      final String skippedAsr = result.matchStart > 0
-          ? currentSegmentAsrText.substring(
-              anchorOffset,
-              min(anchorOffset + result.matchStart, currentSegmentAsrText.length),
-            )
-          : '';
-      final String skippedPart =
-          skippedAsr.isNotEmpty ? ' skippedAsr="$skippedAsr"' : '';
-      final String costPart =
-          result.pathCost > 0.0 ? ' cost=${result.pathCost.toStringAsFixed(2)}' : '';
-      final String base =
-          'Matched word $w (track=$trackId v=${matchInfo.variantIndex}) '
-          'ref="$chosenRef" asr="${result.cleanAsr}"'
-          '$skippedPart$costPart';
-      if (!hasTajweedErrors) return base;
-      final details = tajweedErrors!.map((e) {
-        final rt = e.expectedRule?.ruleType;
-        if (rt == null) {
-          return '${e.errorType.name}:${e.speechErrorType.name}(${e.expectedPh}->${e.predictedPh})';
-        }
-        if (e.actualDuration != null && e.expectedDuration != null) {
-          return '${rt.name}:${e.durationStatus?.name ?? e.speechErrorType.name}(${e.actualDuration!.toStringAsFixed(2)}s/${e.expectedDuration!.toStringAsFixed(2)}s)';
-        }
-        return '${rt.name}:${e.durationStatus?.name ?? e.speechErrorType.name}(${e.expectedPh}->${e.predictedPh})';
-      }).join(',');
-      return '$base tajweed=[$details]';
-    });
+    _logMatch(w, anchorOffset, matchInfo, refText, tajweedErrors);
 
     _emitWordAttempt(
       wordIndex: w,
@@ -655,6 +628,7 @@ class DictationSequencer {
       if (waiting) continue;
       _pendingQalqalah.removeAt(i);
       if (added.isNotEmpty) {
+        _log(() => '⚠ w${p.wordId} qalqalah rev=2 [${added.map(_tjErr).join(',')}]', level: QuranTarteelLogLevel.warning);
         _committedVerdicts[p.wordId] = WordEvaluationVerdict.tajweedWarning;
         _emitVerdict(
           p.wordId,
@@ -773,9 +747,8 @@ class DictationSequencer {
 
           final newGenerations = _invalidateFrom(w);
           _log(
-            () => 'Local lookback $cursor -> $w (track=$trackId)',
+            () => '↻ Lookback $cursor->$w',
             level: QuranTarteelLogLevel.info,
-            tag: 'Reanchor',
           );
           _emitReanchor(
             previousWordIndex: cursor,
@@ -874,11 +847,9 @@ class DictationSequencer {
     _resetReanchorAttempt();
 
     _log(
-      () =>
-          'Auto-reanchored $oldCursor -> $verifiedWord '
-          '(track=$trackId, dist=${result.dist}, offset=${result.probeOffset})',
+      () => '↻ Reanchor $oldCursor->$verifiedWord '
+          'dist=${result.dist} off=${result.probeOffset}',
       level: QuranTarteelLogLevel.info,
-      tag: 'Reanchor',
     );
 
     _emitReanchor(
@@ -905,17 +876,7 @@ class DictationSequencer {
     final SkipReason skipReason =
         asrSkipped.isEmpty ? SkipReason.skipped : SkipReason.mismatch;
 
-    _log(
-      () {
-        final String matchedRef = _getWordReference(matchedWordIndex);
-        final String reasonPart =
-            rejectReason != null ? ' reason=$rejectReason' : '';
-        return 'Skipped word $w (track=$trackId) '
-            'ref="$refText" kind=${skipReason.name}$reasonPart asrSkipped="$asrSkipped" -> matched word '
-            '$matchedWordIndex ref="$matchedRef" asr="$matchedAsr"';
-      },
-      level: QuranTarteelLogLevel.warning,
-    );
+    _logSkip(w, refText, skipReason, asrSkipped, rejectReason, matchedWordIndex);
 
     _emitWordAttempt(
       wordIndex: w,
@@ -933,5 +894,56 @@ class DictationSequencer {
     if (w < 0 || w >= _wordCount) return '';
     final range = _wordRefRange(w);
     return fullPhonemes.substring(range.start, range.end);
+  }
+
+  // --- Debug logging ---
+  String get _flags => '${_speech ? '' : ' sp=0'}${_isFinal ? ' final' : ''}';
+
+  void _logSpeech(bool prev) {
+    if (prev == _speech) return;
+    _log(() {
+      if (_speech) return '• sp 0->1 w$targetWordCursor';
+      final rem = asrCharAnchor < currentSegmentAsrText.length
+          ? currentSegmentAsrText.substring(asrCharAnchor)
+          : '';
+      final s = rem.length > 24 ? '${rem.substring(0, 24)}…' : rem;
+      return '• sp 1->0 w$targetWordCursor${s.isEmpty ? '' : ' rem="$s"'}${_isFinal ? ' final' : ''}';
+    }, level: QuranTarteelLogLevel.info);
+  }
+
+  void _logMatch(int w, int anchorOffset, VariantMatchResult m, String refText, List<ReciterError>? tj) {
+    _log(() {
+      final r = m.result;
+      final ref = m.variantForm ?? refText;
+      final hasTj = tj != null && tj.isNotEmpty;
+      final skip = r.matchStart > 0
+          ? currentSegmentAsrText.substring(anchorOffset, min(anchorOffset + r.matchStart, currentSegmentAsrText.length))
+          : '';
+      final waqf = r.consEdits == 0 && r.vowelEdits == 0 && ref.length == r.cleanAsr.length + 1 &&
+          PhoneticSymbols.isVowelChar(ref.codeUnitAt(ref.length - 1)) && ref.startsWith(r.cleanAsr);
+      return '${hasTj ? '⚠' : '✓'} w$w${m.variantIndex >= 0 ? ' v${m.variantIndex}' : ''} ref="$ref"'
+          '${r.cleanAsr == ref ? '' : ' asr="${r.cleanAsr}"'}${waqf ? ' waqf' : ''}'
+          '${skip.isEmpty ? '' : ' skip="$skip"'}'
+          '${r.consEdits > 0 || r.vowelEdits > 0 ? ' edits=c${r.consEdits}/v${r.vowelEdits}' : ''}'
+          '${r.pathCost > 0 ? ' cost=${r.pathCost.toStringAsFixed(2)}' : ''}$_flags'
+          '${hasTj ? ' tj=[${tj.map(_tjErr).join(',')}]' : ''}';
+    });
+  }
+
+  void _logSkip(int w, String ref, SkipReason kind, String got, String? reason, int to) {
+    _log(
+      () => '✗ w$w ref="$ref" ${kind.name}${reason == null ? '' : ' reason=$reason'}'
+          '${got.isEmpty ? '' : ' got="$got"'}$_flags -> w$to',
+      level: QuranTarteelLogLevel.warning,
+    );
+  }
+
+  static String _tjErr(ReciterError e) {
+    final name = e.expectedRule?.ruleType.name ?? e.errorType.name;
+    final st = e.durationStatus?.name ?? e.speechErrorType.name;
+    final d = e.actualDuration != null && e.expectedDuration != null
+        ? '${e.actualDuration!.toStringAsFixed(2)}s/${e.expectedDuration!.toStringAsFixed(2)}s'
+        : '${e.expectedPh}->${e.predictedPh}';
+    return '$name:$st($d)';
   }
 }
