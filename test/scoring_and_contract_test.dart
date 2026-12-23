@@ -258,8 +258,8 @@ void main() {
   group('QuranDictationMatcher essentials', () {
     test('strictSkip=true rejects consonant edits while default accepts 1 edit', () {
       final matcher = QuranDictationMatcher();
-      const ref = 'كaتaبa';
-      const asrWithEdit = 'كaنaبa';
+      const ref = 'مuسلiمuuن';
+      const asrWithEdit = 'مuصلiمuuن';
       final ts = List.generate(asrWithEdit.length, (i) => (i + 1) * 0.05);
 
       expect(

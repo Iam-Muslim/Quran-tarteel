@@ -41,6 +41,9 @@ typedef _EvalOutcome = ({
 /// classes (substitute, delete, insert) over consonant and vowel phoneme tokens.
 class QuranDictationMatcher {
   static const double _impossibleCost = 1e6;
+  // Minimum model 2nd-choice probability to rescue 1 confused consonant in
+  // non-strict matching (observed genuine confusions in real logs: 0.21–0.49).
+  static const double _consRescueProb = 0.20;
 
   // Backtrack op codes: 0=match/substitute, 1=delete ref, 2=insert asr.
   static const int _btSub = 0;
@@ -219,6 +222,19 @@ class QuranDictationMatcher {
     return fullPhonemes.substring(gRef, gRef + 1);
   }
 
+  static double _refTokenProb(
+    String fullPhonemes,
+    int gRef,
+    int wordRefStart,
+    int wordRefEnd,
+    TokenNeuralAcoustics? acoustics,
+  ) =>
+      acoustics == null
+          ? 0.0
+          : acoustics
+              .probOf(_refTokenAt(fullPhonemes, gRef, wordRefStart, wordRefEnd))
+              .clamp(0.0, 1.0);
+
   static double _subCost(
     int asrCode,
     int refCode,
@@ -242,11 +258,8 @@ class QuranDictationMatcher {
 
     final double baseCost =
         asrV ? policy.vowelSubCost : policy.consonantEditCost;
-    final double prob = acoustics == null
-        ? 0.0
-        : acoustics
-            .probOf(_refTokenAt(fullPhonemes, gRef, wordRefStart, wordRefEnd))
-            .clamp(0.0, 1.0);
+    final double prob =
+        _refTokenProb(fullPhonemes, gRef, wordRefStart, wordRefEnd, acoustics);
     return baseCost * (1.0 - prob);
   }
 
@@ -271,13 +284,17 @@ class QuranDictationMatcher {
   }
 
   static double _insCost(
-    int asrCode,
+    String asrText,
+    int absIdx,
+    int asrOffset,
     MatchingPolicy policy,
   ) {
+    final int asrCode = asrText.codeUnitAt(absIdx);
     if (PhoneticSymbols.isVowelChar(asrCode)) {
-      return policy.maxVowelEdits == 0
-          ? _impossibleCost
-          : policy.vowelEditCost;
+      if (policy.maxVowelEdits == 0) return _impossibleCost;
+      final bool isLongExtension =
+          absIdx > asrOffset && asrText.codeUnitAt(absIdx - 1) == asrCode;
+      return isLongExtension ? policy.longToShortCost : policy.vowelEditCost;
     }
     return policy.maxConsonantEdits == 0
         ? _impossibleCost
@@ -336,9 +353,10 @@ class QuranDictationMatcher {
               acoustics,
             );
         final double del = dp[row + j - 1] + _delCost(fullPhonemes, gRef, refStart, policy);
-        final double ins = dp[prev + j] + _insCost(aCode, policy);
+        final double ins =
+            dp[prev + j] + _insCost(asrText, absIdx, asrOffset, policy);
 
-        if (sub < del && sub <= ins) {
+        if (sub <= del && sub <= ins) {
           dp[row + j] = sub;
           bt[row + j] = _btSub;
         } else if (del <= ins) {
@@ -384,7 +402,7 @@ class QuranDictationMatcher {
 
     int consEdits = 0;
     int consDeleted = 0;
-    int consInserted = 0;
+    int rescuedCons = 0;
     int vowelEdits = 0;
     bool hasInvalidSub = false;
     bool seenMatchedCons = false;
@@ -419,6 +437,18 @@ class QuranDictationMatcher {
           hasInvalidSub = true;
         } else if (!isVowel && asrCode != refCode) {
           consEdits++;
+          if (!strictSkip &&
+              rescuedCons == 0 &&
+              _refTokenProb(
+                    fullPhonemes,
+                    gRef,
+                    refStart,
+                    refStart + n,
+                    acoustics,
+                  ) >=
+                  _consRescueProb) {
+            rescuedCons++;
+          }
         } else if (isVowel && asrCode != refCode) {
           vowelEdits++;
         }
@@ -449,7 +479,6 @@ class QuranDictationMatcher {
           vowelEdits++;
         } else {
           consEdits++;
-          consInserted++;
         }
         _addStep(AlignmentOp.insert, gRef, relIdx);
         ci--;
@@ -499,28 +528,17 @@ class QuranDictationMatcher {
       }
 
       // Skip-anchor confirmation requires a clean consonant skeleton.
-      // For normal matching, noisy extra consonants are capped separately from
-      // consonant sub/del edits, and 2-consonant words allow 1 non-deletion edit.
+      // For normal matching, cap hard consonant edits (sub + del + ins, minus
+      // up to 1 altProb-rescued substitution): 0 for 1–3, 1 for 4–7, 2 for 8+.
       if (strictSkip) {
         if (consEdits > 0) {
           return reject('consEdits($consEdits>0)');
         }
       } else {
-        final int consSubDel = consEdits - consInserted;
-        final int maxConsSubDel = min(
-          policy.maxConsonantEdits,
-          refCons <= 2
-              ? (consDeleted == 0 && skippedConsCount == 0 && refCons == 2
-                  ? 1
-                  : 0)
-              : refCons ~/ 2,
-        );
-        if (consSubDel > maxConsSubDel) {
-          return reject('consEdits($consSubDel>$maxConsSubDel)');
-        }
-        final int maxConsIns = min(2, policy.maxConsonantEdits);
-        if (consInserted > maxConsIns) {
-          return reject('consIns($consInserted>$maxConsIns)');
+        final int maxConsEdits = min(policy.maxConsonantEdits, refCons ~/ 4);
+        final int hardConsEdits = consEdits - rescuedCons;
+        if (hardConsEdits > maxConsEdits) {
+          return reject('consEdits($hardConsEdits>$maxConsEdits)');
         }
       }
     }

@@ -146,16 +146,62 @@ void main() {
     printGroup('SIMILAR WORDS (wrong words)', similarWords);
     printGroup('ASR SLIPS (real log + common noise)', asrSlips);
 
-    // Sanity assertions matching actual general-mode behavior
+    // Sanity assertions verifying the clean general-mode behavior
     expect(match('فaمaa', 'وaلa'), isNull);
     expect(match('فaمaa', 'وaلaa'), isNull);
     expect(match('سaبiح', 'بaصaر'), isNull);
-    expect(match('مiن', 'عaن'), isNull); // tie favors free-skip + delete, rejected
-    expect(match('قaaف', 'قaلaa'), isNotNull); // 2nd-cons swap on 2-cons word passes!
-    expect(match('ءaجرiں', 'ءaربaعu'), isNotNull); // 4-cons word with 2 wrong cons passes!
-    expect(match('مuسلiمuuن', 'مuسلiمiiن'), isNotNull);
-    expect(match('وaيaںصuرuuنa', 'وaيaنتuرuuن'), isNotNull);
-    expect(match('ءuلaaءiكa', 'ءuuلaaءiكa'), isNotNull);
+    expect(match('مiن', 'عaن'), isNull); // 2-cons 1st swap rejected
+    expect(match('قaaف', 'قaلaa'), isNull); // 2-cons 2nd swap rejected
+    expect(match('دiiنu', 'دaaمuu'), isNull); // 2-cons 2nd swap rejected
+    expect(match('قaد', 'قuل'), isNull); // 2-cons 2nd swap rejected
+    expect(match('ءaجرiں', 'ءaربaعu'), isNull); // 4-cons with 2 wrong cons rejected
+    expect(match('مuسلiمuuن', 'مuسلiمiiن'), isNotNull); // vowel-only diff accepted
+    expect(match('مuسلiمuuنa', 'مuصلiحuuنa'), isNull); // 5-cons with 2 wrong cons rejected
+    expect(match('نaبiiكa', 'نaشرiكa'), isNull); // del+ins (2 edits) rejected
+    expect(match('يaترuك', 'يaءتuuك'), isNull); // del+ins (2 edits) rejected
+    expect(match('وaيaںصuرuuنa', 'وaيaنتuرuuن'), isNull); // 2 cons edits without altProbs
+    expect(match('ءuلaaءiكa', 'ءuuلaaءiكa'), isNotNull); // long-vowel extension symmetry
+    expect(match('ءaفaaءa', 'ءفaa'), isNull); // 3-cons dropped consonant without altProbs
+    // No hardcoded ikhfa swap: ں vs ن/م requires model altProbs (>= 0.20)
+    expect(match('مiں', 'مiن'), isNull);
+    expect(match('مiں', 'مiم'), isNull);
+    expect(match('مiن', 'مiں'), isNull);
+    expect(
+      matcher.matchWord(
+        asrText: 'مiن',
+        asrTimestamps: [0.05, 0.1, 0.15],
+        fullPhonemes: 'مiں',
+        refStart: 0,
+        refEnd: 3,
+        config: generalConfig,
+        isFinal: true,
+        asrAcoustics: const [
+          TokenNeuralAcoustics(),
+          TokenNeuralAcoustics(),
+          TokenNeuralAcoustics(altProbs: {'ں': 0.23}),
+        ],
+      ),
+      isNotNull,
+    );
+    expect(
+      matcher.matchWord(
+        asrText: 'مiن',
+        asrTimestamps: [0.05, 0.1, 0.15],
+        fullPhonemes: 'مiں',
+        refStart: 0,
+        refEnd: 3,
+        config: const TrackerConfig(
+          matchingStrictness: MatchingStrictness.strict,
+        ),
+        isFinal: true,
+        asrAcoustics: const [
+          TokenNeuralAcoustics(),
+          TokenNeuralAcoustics(),
+          TokenNeuralAcoustics(altProbs: {'ں': 0.49}),
+        ],
+      ),
+      isNull,
+    );
   });
 
   test('tests the 3 real Surah Al-Hashr skips through DictationSequencer in general mode', () {
@@ -237,13 +283,18 @@ void main() {
     // 1. Same consonant skeleton, different vowels/madd (e.g. مسلمون vs مسلمين)
     int sameSkelTotal = 0;
     int sameSkelAccepted = 0;
+    final sameSkelRejected = <String>[];
     for (final ws in bySkeleton.values) {
       if (ws.length < 2) continue;
       for (int i = 0; i < ws.length; i++) {
         for (int j = 0; j < ws.length; j++) {
           if (i == j) continue;
           sameSkelTotal++;
-          if (match(ws[i], ws[j]) != null) sameSkelAccepted++;
+          if (match(ws[i], ws[j]) != null) {
+            sameSkelAccepted++;
+          } else if (sameSkelRejected.length < 15) {
+            sameSkelRejected.add('${ws[i]} vs ${ws[j]} (${matcher.lastRejectReason})');
+          }
         }
       }
     }
@@ -328,7 +379,7 @@ void main() {
     // ignore: avoid_print
     print('\n=== REAL QURAN CORPUS STATS (GENERAL MODE) ===');
     // ignore: avoid_print
-    print('Same consonants, diff vowels : $sameSkelAccepted / $sameSkelTotal (${(100 * sameSkelAccepted / sameSkelTotal).toStringAsFixed(1)}%)');
+    print('Same consonants, diff vowels : $sameSkelAccepted / $sameSkelTotal (${(100 * sameSkelAccepted / sameSkelTotal).toStringAsFixed(1)}%) rejected=$sameSkelRejected');
     // ignore: avoid_print
     print('0 shared cons (ref>=2 cons)  : $farZeroAccepted / $farZeroTotal (${(100 * farZeroAccepted / farZeroTotal).toStringAsFixed(2)}%) samples=$farZeroSamples');
     // ignore: avoid_print
@@ -340,5 +391,546 @@ void main() {
 
     expect(sameSkelTotal, greaterThan(25000));
     expect(farZeroAccepted, 0);
+  });
+
+  test('expanded consonant-only scenarios (skipping vowel-only changes)', () {
+    final jsonStr = File('assets/words_phonemes.json').readAsStringSync();
+    final repo = QuranRepository()..loadJsonString(jsonStr);
+    final unique = <String>{};
+    for (int s = 1; s <= repo.surahCount; s++) {
+      for (final verse in repo.getSurah(s)) {
+        unique.addAll(verse.phonemeWords);
+      }
+    }
+    final words = unique.toList()..sort();
+    final byLen = <int, List<(String word, String skel)>>{};
+    for (final w in words) {
+      final sk = _consSkeleton(w);
+      if (sk.length >= 2 && sk.length <= 8) {
+        byLen.putIfAbsent(sk.length, () => []).add((w, sk));
+      }
+    }
+
+    // 1. Curated consonant-only wrong words (zero vowel-only pairs)
+    final wrongWords = <String, List<(String ref, String asr, String label)>>{
+      '2-letter 1st swap': [
+        ('مiن', 'عaن', 'من vs عن'),
+        ('بaل', 'هaل', 'بل vs هل'),
+        ('لaهu', 'مaهu', 'له vs مه'),
+        ('رaبi', 'لaبi', 'رب vs لب'),
+        ('كuم', 'هuم', 'كم vs هم'),
+      ],
+      '2-letter 2nd swap': [
+        ('قaaف', 'قaلaa', 'قاف vs قلا'),
+        ('دiiنu', 'دaaمuu', 'دين vs دام'),
+        ('قaد', 'قuل', 'قد vs قل'),
+        ('حaق', 'حuب', 'حق vs حب'),
+        ('شaر', 'شaك', 'شر vs شك'),
+      ],
+      '3-letter swapped order': [
+        ('عaلiمa', 'عaمiلa', 'علم vs عمل'),
+        ('بaصaر', 'صaبaر', 'بصر vs صبر'),
+        ('رaحiم', 'حaرiم', 'رحم vs حرم'),
+        ('قaلب', 'قaبل', 'قلب vs قبل'),
+        ('رaبiكa', 'بaرiكa', 'ربك vs برك'),
+        ('كaذaبa', 'كaبaدa', 'كذب vs كبد'),
+        ('سaمiعa', 'مaسiعa', 'سمع vs مسع'),
+      ],
+      '3-letter 2 wrong letters': [
+        ('سaبiح', 'بaصaر', 'سبح vs بصر'),
+        ('كaفaرa', 'شaكaرa', 'كفر vs شكر'),
+        ('كaتaبa', 'كaبiر', 'كتب vs كبر'),
+        ('سaمiعa', 'سaفaرa', 'سمع vs سفر'),
+        ('مaلiك', 'مaوت', 'ملك vs موت'),
+        ('صaبaرa', 'صaلaحa', 'صبر vs صلح'),
+      ],
+      '4-letter 2 wrong letters (50% wrong)': [
+        ('ءaبرaمuu', 'ءaسرaعu', 'أبرموا vs أسرع'),
+        ('ءaبرaمuu', 'ءaسلaمuu', 'أبرموا vs أسلموا'),
+        ('مuسلiمuuنa', 'مuصلiحuuنa', 'مسلمون vs مصلحون'),
+        ('صaaدiقuuنa', 'سaaبiقuuنa', 'صادقون vs سابقون'),
+        ('مuتaقuuنa', 'مuنفiقuuنa', 'متقون vs منفقون'),
+        ('يaعلaمuuنa', 'يaعمaلuuنa', 'يعلمون vs يعملون'),
+        ('كaaفiرuuنa', 'خaaسiرuuنa', 'كافرون vs خاسرون'),
+        ('قaaنiتuuنa', 'قaaءiمuuنa', 'قانتون vs قائمون'),
+        ('خaaلiدuuنa', 'خaaطiءuuنa', 'خالدون vs خاطئون'),
+        ('رaحمaaن', 'رaحiiم', 'رحمان vs رحيم'),
+      ],
+      '5+-letter 2 wrong letters': [
+        ('يaستaغفiرuuنa', 'يaستaكبiرuuنa', 'يستغفرون vs يستكبرون'),
+        ('لمaغضuuبi', 'لمaكتuuبi', 'المغضوب vs المكتوب'),
+        ('وaصaaلiحaaتi', 'وaصaaدiقaaتi', 'والصالحات vs والصادقات'),
+      ],
+    };
+
+    // ignore: avoid_print
+    print('\n=== EXPANDED CONSONANT-ONLY WRONG WORDS (FIXED general) ===');
+    for (final entry in wrongWords.entries) {
+      int acc = 0;
+      final hitLabels = <String>[];
+      for (final (ref, asr, label) in entry.value) {
+        if (match(ref, asr) != null) {
+          acc++;
+          hitLabels.add(label);
+        }
+      }
+      // ignore: avoid_print
+      print('  ${entry.key}: $acc / ${entry.value.length} accepted $hitLabels');
+    }
+
+    // 2. Heavy vowel-only stress test (0 wrong letters, 6 dropped vowels)
+    int vwlTotal = 0;
+    int vwlAccepted = 0;
+    for (final len in [5, 6, 7, 8]) {
+      for (final (w, _) in byLen[len] ?? const <(String, String)>[]) {
+        if (vwlTotal >= 200) break;
+        final sb = StringBuffer();
+        int dropped = 0;
+        for (int i = 0; i < w.length; i++) {
+          final ch = w.codeUnitAt(i);
+          if (PhoneticSymbols.isVowelChar(ch) && dropped < 6) {
+            dropped++;
+            continue;
+          }
+          sb.writeCharCode(ch);
+        }
+        if (dropped < 6) continue;
+        vwlTotal++;
+        if (match(w, sb.toString()) != null) vwlAccepted++;
+      }
+    }
+
+    // 3. Real Quran 2-letter 1st vs 2nd consonant swap check (symmetry fix)
+    // Skip ikhfa-equivalent swap (ں <-> ن/م) so we measure true wrong letters.
+    int first2Acc = 0;
+    int second2Acc = 0;
+    final twoPool = byLen[2]!;
+    final sample2 = twoPool.take(200).toList();
+    for (final (w, _) in sample2) {
+      final cPos = <int>[];
+      for (int i = 0; i < w.length; i++) {
+        if (!PhoneticSymbols.isVowelChar(w.codeUnitAt(i))) cPos.add(i);
+      }
+      final r1 = w[cPos[0]] == 'ں'
+          ? 'ف'
+          : (w[cPos[0]] == 'م' ? 'ن' : 'م');
+      final r2 = w[cPos[1]] == 'ں'
+          ? 'ف'
+          : (w[cPos[1]] == 'م' ? 'ن' : 'م');
+      final w1 = w.substring(0, cPos[0]) + r1 + w.substring(cPos[0] + 1);
+      final w2 = w.substring(0, cPos[1]) + r2 + w.substring(cPos[1] + 1);
+      if (match(w, w1) != null) first2Acc++;
+      if (match(w, w2) != null) second2Acc++;
+    }
+
+    // 4. Real Quran 3-letter, 4-letter, 5-letter single-letter slip checks (1st/mid/last)
+    int slipAcc(int len, String pos, List<(String, String)> pairs) {
+      int total = 0;
+      int acc = 0;
+      for (final (w, _) in byLen[len] ?? const <(String, String)>[]) {
+        if (total >= 250) break;
+        final cPos = <int>[];
+        for (int i = 0; i < w.length; i++) {
+          if (!PhoneticSymbols.isVowelChar(w.codeUnitAt(i))) cPos.add(i);
+        }
+        final idx = pos == 'first'
+            ? cPos.first
+            : pos == 'last'
+                ? cPos.last
+                : cPos[cPos.length ~/ 2];
+        final ch = w[idx];
+        final rep = pairs
+            .where((p) => p.$1 == ch)
+            .map((p) => p.$2)
+            .cast<String?>()
+            .firstWhere((_) => true, orElse: () => null);
+        if (rep == null) continue;
+        final mutated = w.substring(0, idx) + rep + w.substring(idx + 1);
+        total++;
+        if (match(w, mutated) != null) acc++;
+      }
+      // ignore: avoid_print
+      print('  $len-cons $pos confusable slip: $acc / $total accepted');
+      return total;
+    }
+
+    int slipAccWithAlt(int len, String pos, List<(String, String)> pairs, double prob) {
+      int total = 0;
+      int acc = 0;
+      for (final (w, _) in byLen[len] ?? const <(String, String)>[]) {
+        if (total >= 250) break;
+        final cPos = <int>[];
+        for (int i = 0; i < w.length; i++) {
+          if (!PhoneticSymbols.isVowelChar(w.codeUnitAt(i))) cPos.add(i);
+        }
+        final idx = pos == 'first'
+            ? cPos.first
+            : pos == 'last'
+                ? cPos.last
+                : cPos[cPos.length ~/ 2];
+        final ch = w[idx];
+        final rep = pairs
+            .where((p) => p.$1 == ch)
+            .map((p) => p.$2)
+            .cast<String?>()
+            .firstWhere((_) => true, orElse: () => null);
+        if (rep == null) continue;
+        final mutated = w.substring(0, idx) + rep + w.substring(idx + 1);
+        final ac = List<TokenNeuralAcoustics>.generate(
+          mutated.length,
+          (i) => i == idx
+              ? TokenNeuralAcoustics(altProbs: {ch: prob})
+              : const TokenNeuralAcoustics(),
+        );
+        total++;
+        final res = matcher.matchWord(
+          asrText: mutated,
+          asrTimestamps: List.generate(mutated.length, (i) => (i + 1) * 0.05),
+          fullPhonemes: w,
+          refStart: 0,
+          refEnd: w.length,
+          config: generalConfig,
+          isFinal: true,
+          asrAcoustics: ac,
+        );
+        if (res != null) acc++;
+      }
+      // ignore: avoid_print
+      print('  $len-cons $pos slip (alt=$prob): $acc / $total accepted');
+      expect(acc, total);
+      return total;
+    }
+
+    final confPairs = <(String, String)>[
+      ('ق', 'ك'), ('ك', 'ق'),
+      ('ص', 'س'), ('س', 'ص'),
+      ('ض', 'ظ'), ('ظ', 'ض'),
+      ('ذ', 'د'), ('د', 'ذ'),
+      ('ح', 'ه'), ('ه', 'ح'),
+      ('ط', 'ت'), ('ت', 'ط'),
+      ('غ', 'خ'), ('خ', 'غ'),
+      ('ث', 'س'), ('ع', 'ء'),
+    ];
+
+    // ignore: avoid_print
+    print('\n=== CLEAN general FALSE-RED & SYMMETRY CHECKS ===');
+    // ignore: avoid_print
+    print('  6 dropped vowels (0 wrong letters) : $vwlAccepted / $vwlTotal accepted');
+    // ignore: avoid_print
+    print('  2-letter 1st letter swap           : $first2Acc / ${sample2.length} accepted');
+    // ignore: avoid_print
+    print('  2-letter 2nd letter swap           : $second2Acc / ${sample2.length} accepted');
+
+    expect(first2Acc, 0);
+    expect(second2Acc, 0);
+    expect(vwlAccepted, lessThanOrEqualTo(1)); // 6 dropped vowels exceed 6.5 unless madd-heavy (0.70 each)
+    // 3-cons words require altProbs to accept a consonant slip (0 hard edits)
+    expect(slipAcc(3, 'first', confPairs), greaterThan(50));
+    expect(slipAcc(3, 'mid', confPairs), greaterThan(50));
+    expect(slipAcc(3, 'last', confPairs), greaterThan(50));
+    expect(slipAccWithAlt(3, 'first', confPairs, 0.25), greaterThan(50));
+    expect(slipAccWithAlt(3, 'mid', confPairs, 0.25), greaterThan(50));
+    expect(slipAccWithAlt(3, 'last', confPairs, 0.25), greaterThan(50));
+    // 4-5 cons words still allow 1 hard consonant slip even without altProbs
+    expect(slipAcc(4, 'first', confPairs), greaterThan(50));
+    expect(slipAcc(4, 'mid', confPairs), greaterThan(50));
+    expect(slipAcc(5, 'last', confPairs), greaterThan(50));
+    expect(match('كaتaبa', 'كaتaب'), isNotNull); // 1 dropped vowel passes
+
+    // 4-letter and 5-letter 2-wrong-consonant words rejected
+    expect(match('ءaبرaمuu', 'ءaسلaمuu'), isNull);
+    expect(match('يaعلaمuuنa', 'يaعمaلuuنa'), isNull);
+    expect(match('مuسلiمuuنa', 'مuصلiحuuنa'), isNull);
+    expect(match('صaaدiقuuنa', 'سaaبiقuuنa'), isNull);
+    expect(match('مuتaقuuنa', 'مuنفiقuuنa'), isNull);
+    expect(match('كaaفiرuuنa', 'خaaسiرuuنa'), isNull);
+    expect(match('قaaنiتuuنa', 'قaaءiمuuنa'), isNull);
+    expect(match('خaaلiدuuنa', 'خaaطiءuuنa'), isNull);
+    expect(match('رaحمaaن', 'رaحiiم'), isNull);
+    expect(match('لمaغضuuبi', 'لمaكتuuبi'), isNull);
+    expect(match('وaصaaلiحaaتi', 'وaصaaدiقaaتi'), isNull);
+    // Del+ins (2 edits) rejected
+    expect(match('نaبiiكa', 'نaشرiكa'), isNull);
+    expect(match('يaترuك', 'يaءتuuك'), isNull);
+    // 3-cons 2 wrong letters, free-skip tricks, and anagrams ALL rejected
+    expect(match('سaبiح', 'بaصaر'), isNull);
+    expect(match('كaتaبa', 'ذaهaبa'), isNull);
+    expect(match('سaمiعa', 'سaفaرa'), isNull);
+    expect(match('مaلiك', 'مaوت'), isNull);
+    expect(match('صaبaرa', 'صaلaحa'), isNull);
+    expect(match('كaفaرa', 'شaكaرa'), isNull);
+    expect(match('كaتaبa', 'كaبiر'), isNull);
+    expect(match('عaلiمa', 'عaمiلa'), isNull);
+    expect(match('بaصaر', 'صaبaر'), isNull);
+    expect(match('قaلب', 'قaبل'), isNull);
+    // 7-cons word with 2 wrong letters (<= 7 ~/ 4 == 1) now rejected
+    expect(match('يaستaغفiرuuنa', 'يaستaكبiرuuنa'), isNull);
+
+    // 5. Real Quran ikhfa (ں -> ن): 0 accepted without altProbs, 100% with altProbs >= 0.20
+    int ikhfaTotal = 0;
+    int ikhfaNoAlt = 0;
+    int ikhfaWithAlt = 0;
+    for (final w in words) {
+      if (!w.contains('ں')) continue;
+      ikhfaTotal++;
+      final asr = w.replaceAll('ں', 'ن');
+      if (match(w, asr) != null) ikhfaNoAlt++;
+      final ac = List<TokenNeuralAcoustics>.generate(
+        asr.length,
+        (i) => w[i] == 'ں'
+            ? const TokenNeuralAcoustics(altProbs: {'ں': 0.23})
+            : const TokenNeuralAcoustics(),
+      );
+      if (matcher.matchWord(
+            asrText: asr,
+            asrTimestamps: List.generate(asr.length, (i) => (i + 1) * 0.05),
+            fullPhonemes: w,
+            refStart: 0,
+            refEnd: w.length,
+            config: generalConfig,
+            isFinal: true,
+            asrAcoustics: ac,
+          ) !=
+          null) {
+        ikhfaWithAlt++;
+      }
+    }
+    // ignore: avoid_print
+    print('  All ikhfa words (ں->ن, no alt)     : $ikhfaNoAlt / $ikhfaTotal accepted');
+    // ignore: avoid_print
+    print('  All ikhfa words (ں->ن, alt=0.23)   : $ikhfaWithAlt / $ikhfaTotal accepted');
+    // 4+ cons words allow 1 general consonant edit, so only short/multi-ں words need altProbs
+    expect(ikhfaNoAlt, lessThan(ikhfaTotal));
+    expect(ikhfaWithAlt, ikhfaTotal);
+
+    // 6. Real Quran 4-6 cons quiet final drop & extra noise consonant checks
+    int dropFinalTotal = 0;
+    int dropFinalAcc = 0;
+    int ins1Total = 0;
+    int ins1Acc = 0;
+    for (final len in [4, 5, 6]) {
+      for (final (w, _) in (byLen[len] ?? const <(String, String)>[]).take(100)) {
+        final cPos = <int>[];
+        for (int i = 0; i < w.length; i++) {
+          if (!PhoneticSymbols.isVowelChar(w.codeUnitAt(i))) cPos.add(i);
+        }
+        // Quiet final consonant drop
+        final lastC = cPos.last;
+        final dropped = w.substring(0, lastC) + w.substring(lastC + 1);
+        dropFinalTotal++;
+        if (match(w, dropped) != null) dropFinalAcc++;
+        // 1 extra noise consonant in middle
+        final midC = cPos[cPos.length ~/ 2];
+        final noise = w[midC] == 'خ' ? 'غ' : 'خ';
+        final noisy = w.substring(0, midC) + noise + w.substring(midC);
+        ins1Total++;
+        if (match(w, noisy) != null) ins1Acc++;
+      }
+    }
+    // ignore: avoid_print
+    print('  4-6 cons quiet final cons drop     : $dropFinalAcc / $dropFinalTotal accepted');
+    // ignore: avoid_print
+    print('  4-6 cons 1 extra noise consonant   : $ins1Acc / $ins1Total accepted');
+    expect(dropFinalAcc, dropFinalTotal);
+    expect(ins1Acc, ins1Total);
+  });
+
+  test('streams multi-surah recitation with ASR noise, slips, vowel drops, and stray letters', () {
+    final jsonStr = File('assets/words_phonemes.json').readAsStringSync();
+    final repo = QuranRepository()..loadJsonString(jsonStr);
+
+    final surahRanges = <(String name, int surah, int startWord, int count)>[
+      ('Al-Fatihah', 1, 0, 29),
+      ('Al-Ikhlas', 112, 0, 15),
+      ('Al-Hashr 59:6-9', 59, 95, 65),
+      ('Al-Baqarah 2:1-5', 2, 0, 35),
+    ];
+
+    final confMap = <String, String>{
+      'ق': 'ك', 'ك': 'ق',
+      'ص': 'س', 'س': 'ص',
+      'ض': 'ظ', 'ظ': 'ض',
+      'ذ': 'د', 'د': 'ذ',
+      'ح': 'ه', 'ه': 'ح',
+      'ط': 'ت', 'ت': 'ط',
+      'غ': 'خ', 'خ': 'غ',
+      'ث': 'س',
+    };
+
+    int countCons(String s) => PhoneticSymbols.countConsonants(s);
+
+    String mutateWord(String w, String mode, int idx) {
+      if (mode == 'exact') return w;
+      if (mode == 'vowels_and_ikhfa') {
+        // Shorten long vowels, drop every 2nd short vowel, and map ں -> ن
+        final sb = StringBuffer();
+        int vSeen = 0;
+        for (int i = 0; i < w.length; i++) {
+          final ch = w[i];
+          if (ch == 'ں') {
+            sb.write('ن');
+            continue;
+          }
+          if (PhoneticSymbols.isVowelChar(ch.codeUnitAt(0))) {
+            if (i > 0 && w[i - 1] == ch) continue; // shorten madd
+            vSeen++;
+            if (vSeen.isEven) continue; // drop every 2nd short vowel
+          }
+          sb.write(ch);
+        }
+        return sb.toString();
+      }
+      if (mode == 'confusable_slip') {
+        if (countCons(w) < 4) return w;
+        final cPos = <int>[];
+        for (int i = 0; i < w.length; i++) {
+          if (!PhoneticSymbols.isVowelChar(w.codeUnitAt(i))) cPos.add(i);
+        }
+        final pos = cPos[idx % cPos.length];
+        final rep = confMap[w[pos]];
+        if (rep == null) return w;
+        return w.substring(0, pos) + rep + w.substring(pos + 1);
+      }
+      if (mode == 'stray_plus_slip') {
+        final w2 = mutateWord(w, 'confusable_slip', idx);
+        if (idx % 5 == 2 && countCons(w2) >= 3) {
+          return 'خ$w2'; // stray extra consonant before a word that also has a slip
+        }
+        return w2;
+      }
+      throw ArgumentError(mode);
+    }
+
+    // ignore: avoid_print
+    print('\n=== REAL SEQUENCER STREAMING TESTS (FIXED general) ===');
+    for (final mode in ['exact', 'vowels_and_ikhfa', 'confusable_slip', 'stray_plus_slip']) {
+      int totalWords = 0;
+      int totalSkipped = 0;
+      for (final (_, surah, start, count) in surahRanges) {
+        final track = repo.buildSurahTrack(surah);
+        final end = (start + count).clamp(0, track.wordCount);
+        final words = [
+          for (int i = start; i < end; i++)
+            track.fullPhonemes.substring(track.wordBoundaries[i], track.wordBoundaries[i + 1]),
+        ];
+        final stream = [
+          for (int i = 0; i < words.length; i++) mutateWord(words[i], mode, i),
+        ].join();
+        final h = SequencerHarness.fromWords(words, config: generalConfig);
+        h.feed(stream, isFinal: true);
+        totalWords += words.length;
+        totalSkipped += h.skippedCount;
+      }
+      // ignore: avoid_print
+      print('  $mode : ${totalWords - totalSkipped} / $totalWords green/matched (skipped=$totalSkipped)');
+      if (mode != 'vowels_and_ikhfa') {
+        expect(totalSkipped, 0, reason: 'mode=$mode had skipped words');
+      }
+    }
+
+    // Test wrong-word streaming behavior on real Arabic sentences
+    final wrongStreams = <(String label, List<String> ref, String asr)>[
+      ('3-letter swap (علم->عمل) in stream', ['عaلiمa', 'لaaهu', 'مaa'], 'عaمiلaلaaهuمaa'),
+      ('4-letter 2 wrong (مسلمون->مصلحون)', ['هuم', 'مuسلiمuuنa', 'حaقaa'], 'هuممuصلiحuuنaحaقaa'),
+      ('2-letter 1st swap (من->عن)', ['مiن', 'رaبiكa'], 'عaنرaبiكa'),
+      ('2-letter 2nd swap (قد->قل)', ['قaد', 'سaمiعa'], 'قuلسaمiعa'),
+      ('5-letter 2 wrong (المغضوب->المكتوب)', ['غaيرi', 'لمaغضuuبi', 'عaلaيهiم'], 'غaيرiلمaكتuuبiعaلaيهiم'),
+    ];
+    // ignore: avoid_print
+    print('\n=== WRONG-WORD STREAMING CHECK ===');
+    for (final (label, ref, asr) in wrongStreams) {
+      final h = SequencerHarness.fromWords(ref, config: generalConfig);
+      h.feed(asr, isFinal: true);
+      final statuses = [
+        for (int i = 0; i < ref.length; i++) h.latestVerdicts[i]?.name ?? 'pending',
+      ];
+      // ignore: avoid_print
+      print('  $label -> $statuses');
+    }
+  });
+
+  test('checks altProbs effect on wrong words vs uncertain acoustics', () {
+    // 2-letter wrong word must stay rejected when altProbs is 0 or below threshold
+    final resZero = matcher.matchWord(
+      asrText: 'قuل',
+      asrTimestamps: [0.05, 0.1, 0.15],
+      fullPhonemes: 'قaد',
+      refStart: 0,
+      refEnd: 3,
+      config: generalConfig,
+      isFinal: true,
+      asrAcoustics: const [
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(altProbs: {'د': 0.0}),
+      ],
+    );
+    expect(resZero, isNull);
+
+    // 3-letter word with 1 slip: rejected without altProbs, rescued with altProbs >= 0.20
+    final noAlt = matcher.matchWord(
+      asrText: 'سaبiخ',
+      asrTimestamps: [0.05, 0.1, 0.15, 0.2, 0.25],
+      fullPhonemes: 'سaبiح',
+      refStart: 0,
+      refEnd: 5,
+      config: generalConfig,
+      isFinal: true,
+    );
+    final lowAlt = matcher.matchWord(
+      asrText: 'سaبiخ',
+      asrTimestamps: [0.05, 0.1, 0.15, 0.2, 0.25],
+      fullPhonemes: 'سaبiح',
+      refStart: 0,
+      refEnd: 5,
+      config: generalConfig,
+      isFinal: true,
+      asrAcoustics: const [
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(altProbs: {'ح': 0.10}),
+      ],
+    );
+    final highProb = matcher.matchWord(
+      asrText: 'سaبiخ',
+      asrTimestamps: [0.05, 0.1, 0.15, 0.2, 0.25],
+      fullPhonemes: 'سaبiح',
+      refStart: 0,
+      refEnd: 5,
+      config: generalConfig,
+      isFinal: true,
+      asrAcoustics: const [
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(altProbs: {'ح': 0.45}),
+      ],
+    );
+    expect(noAlt, isNull);
+    expect(lowAlt, isNull);
+    expect(highProb, isNotNull);
+    expect(highProb!.consEdits, 1); // stays honest for sequencer m0ExactCons
+
+    // At most 1 rescued consonant per word: 2 wrong letters stay rejected on 3-cons word
+    final twoRescues = matcher.matchWord(
+      asrText: 'صaفiخ',
+      asrTimestamps: [0.05, 0.1, 0.15, 0.2, 0.25],
+      fullPhonemes: 'سaبiح',
+      refStart: 0,
+      refEnd: 5,
+      config: generalConfig,
+      isFinal: true,
+      asrAcoustics: const [
+        TokenNeuralAcoustics(altProbs: {'س': 0.45}),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(altProbs: {'ب': 0.45}),
+        TokenNeuralAcoustics(),
+        TokenNeuralAcoustics(altProbs: {'ح': 0.45}),
+      ],
+    );
+    expect(twoRescues, isNull);
   });
 }

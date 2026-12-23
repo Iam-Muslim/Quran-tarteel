@@ -174,7 +174,7 @@ class MatchingPolicy {
 
   const MatchingPolicy({
     this.maxConsonantEdits = 3,
-    this.maxVowelEdits = 10,
+    this.maxVowelEdits = 2,
     this.maxLookaheadWords = 3,
     this.maxLookbackWords = 8,
     this.lookbackTargetVerdicts = const {
@@ -216,7 +216,7 @@ class MatchingPolicy {
         ),
       MatchingStrictness.general => const MatchingPolicy(
           maxConsonantEdits: 3,
-          maxVowelEdits: 10,
+          maxVowelEdits: 2,
           maxLookaheadWords: 3,
           maxLookbackWords: 8,
           vowelEditCost: vEdit,

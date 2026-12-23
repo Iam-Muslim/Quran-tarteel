@@ -220,7 +220,24 @@ void main() {
     });
 
     test('general mode preserves balanced consonant/vowel tolerance', () {
-      expect(match(matcher, 'سaبiح', 'سaرiح', config: generalConfig), isNotNull);
+      expect(match(matcher, 'سaبiح', 'سaرiح', config: generalConfig), isNull);
+      expect(
+        match(
+          matcher,
+          'سaبiح',
+          'سaرiح',
+          config: generalConfig,
+          asrAcoustics: const [
+            TokenNeuralAcoustics(),
+            TokenNeuralAcoustics(),
+            TokenNeuralAcoustics(altProbs: {'ب': 0.25}),
+            TokenNeuralAcoustics(),
+            TokenNeuralAcoustics(),
+          ],
+        ),
+        isNotNull,
+      );
+      expect(match(matcher, 'مuسلiمuuن', 'مuصلiمuuن', config: generalConfig), isNotNull);
       expect(match(matcher, 'سaبiح', 'بaصaر', config: generalConfig), isNull);
       expect(match(matcher, 'فaمaa', 'وaلa', config: generalConfig), isNull);
       expect(match(matcher, 'فaمaa', 'وaلaa', config: generalConfig), isNull);
