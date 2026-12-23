@@ -126,6 +126,22 @@ class QuranDictationMatcher {
       if (maxTotalCost > 0 && cost > maxTotalCost + 1e-9) continue;
       candidates.add((endI: i, cost: cost));
     }
+    // Reuse DP column n-1 to allow dropping a single trailing short vowel
+    // (waqf) in strict mode when stopped with no speech following the word.
+    int matchN = n;
+    if (candidates.isEmpty &&
+        policy.maxConsonantEdits == 0 &&
+        policy.maxVowelEdits == 0 &&
+        (!speech || isFinal) &&
+        refCons >= 2 &&
+        n >= 2 &&
+        PhoneticSymbols.isVowelChar(fullPhonemes.codeUnitAt(refStart + n - 1)) &&
+        fullPhonemes.codeUnitAt(refStart + n - 2) !=
+            fullPhonemes.codeUnitAt(refStart + n - 1) &&
+        _dp[filledRows * stride + n - 1] <= 1e-9) {
+      matchN = n - 1;
+      candidates.add((endI: filledRows, cost: 0.0));
+    }
     if (candidates.isEmpty) {
       lastRejectReason = 'noValidDpPath';
       return null;
@@ -144,7 +160,7 @@ class QuranDictationMatcher {
           endI: candidates[idx].endI,
           cost: candidates[idx].cost,
           stride: stride,
-          n: n,
+          n: matchN,
           refCons: refCons,
           asrText: asrText,
           asrOffset: asrOffset,

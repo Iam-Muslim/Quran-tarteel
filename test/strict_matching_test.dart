@@ -75,7 +75,6 @@ void main() {
       ('مaلiك', 'فaلaك', 'ملك vs فلك'),
       ('قaaلa', 'مaaلa', 'قال vs مال'),
       ('مuسلiمuuن', 'مuصلiحuuن', 'مسلمون vs مصلحون'),
-      ('كaتaبa', 'كaتaب', 'كَتَبَ vs كَتَبْ (missing trailing vowel)'),
       ('لaaهi', 'لaهu', 'لّٰهِ vs لَهُ'),
       ('لaaهi', 'لaهaa', 'لّٰهِ vs لَهَا'),
       ('لaaهu', 'لaهu', 'لّٰهُ vs لَهُ'),
@@ -105,10 +104,7 @@ void main() {
 
       // Sukoon vs harakah (vowel insertion / deletion)
       ('مiن', 'مiنa', 'مِنْ vs مِنَ'),
-      ('مiنa', 'مiن', 'مِنَ vs مِنْ'),
-      ('يaعلaمu', 'يaعلaم', 'يَعْلَمُ vs يَعْلَمْ'),
       ('لaم', 'لiمa', 'لَمْ vs لِمَ'),
-      ('نaعبuدu', 'نaعبuد', 'نَعْبُدُ vs نَعْبُدْ'),
 
       // Trailing vowel truncation (cost=0 bug) & singular vs dual & pronoun swaps
       ('لaهu', 'لaهuu', 'لَهُ vs لَهُو'),
@@ -200,6 +196,25 @@ void main() {
       expect(streamed, isNotNull);
       expect(streamed!.cleanAsr, 'مuسلiمuuن');
       expect(streamed.tokensConsumed, 'مuسلiمuuن'.length);
+    });
+
+    test('strict waqf allows dropping one trailing short vowel only when stopped at end of stream', () {
+      for (final (ref, waqf) in [
+        ('كaتaبa', 'كaتaب'),
+        ('مiنa', 'مiن'),
+        ('يaعلaمu', 'يaعلaم'),
+        ('نaعبuدu', 'نaعبuد'),
+        ('مaaلiكi', 'مaaلiك'),
+      ]) {
+        expect(match(matcher, ref, waqf, isFinal: false, speech: true), isNull);
+        expect(match(matcher, ref, waqf, isFinal: false, speech: false), isNotNull);
+        expect(match(matcher, ref, waqf, isFinal: true, speech: false), isNotNull);
+      }
+      // Reject mid-phrase drop, wrong trailing vowel, madd drop, and 1-cons word.
+      expect(match(matcher, 'مaaلiكi', 'مaaلiكيaومi', isFinal: false, speech: false), isNull);
+      expect(match(matcher, 'مaaلiكi', 'مaaلiكu', isFinal: false, speech: false), isNull);
+      expect(match(matcher, 'فaمaa', 'فaمa', isFinal: false, speech: false), isNull);
+      expect(match(matcher, 'بi', 'ب', isFinal: false, speech: false), isNull);
     });
 
     test('free leading prefix skip remains enabled in strict mode', () {
@@ -374,11 +389,26 @@ void main() {
             if (i == j) continue;
             final asr = ws[j];
             checked++;
-            final res = match(matcher, ref, asr, isFinal: true);
+            final res = match(matcher, ref, asr, isFinal: false, speech: true);
             if (res != null) {
               falsePositives++;
               if (samples.length < 10) {
                 samples.add('ref=$ref asr=$asr clean=${res.cleanAsr}');
+              }
+            }
+            final stopRes = match(matcher, ref, asr, isFinal: true);
+            if (stopRes != null) {
+              final bool isWaqf = ref.length >= 2 &&
+                  _consSkeleton(ref).length >= 2 &&
+                  PhoneticSymbols.isVowelChar(ref.codeUnitAt(ref.length - 1)) &&
+                  ref.codeUnitAt(ref.length - 2) !=
+                      ref.codeUnitAt(ref.length - 1) &&
+                  asr == ref.substring(0, ref.length - 1);
+              if (!isWaqf) {
+                falsePositives++;
+                if (samples.length < 10) {
+                  samples.add('stop ref=$ref asr=$asr clean=${stopRes.cleanAsr}');
+                }
               }
             }
           }
@@ -445,10 +475,16 @@ void main() {
           checked++;
           final res = match(matcher, ref, asr, isFinal: true);
           if (res != null) {
+            final bool isWaqf = ref.length >= 2 &&
+                refSkel.length >= 2 &&
+                PhoneticSymbols.isVowelChar(ref.codeUnitAt(ref.length - 1)) &&
+                ref.codeUnitAt(ref.length - 2) !=
+                    ref.codeUnitAt(ref.length - 1) &&
+                res.cleanAsr == ref.substring(0, ref.length - 1);
             if (res.skippedCons > 0 &&
                 res.consEdits == 0 &&
                 res.vowelEdits == 0 &&
-                res.cleanAsr == ref) {
+                (res.cleanAsr == ref || isWaqf)) {
               skippedMatches++;
             } else {
               invalidMatches++;
