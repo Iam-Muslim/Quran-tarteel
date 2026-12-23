@@ -78,8 +78,8 @@ await voiceSearch.preloadIndex();
 final scorer = QuranScorer(
   repository: repo,
   isTajweed: true,
-  config: TrackerConfig(
-    enableAutoReanchor: true, // handles forward jumps once anchored in a Surah
+  config: TrackerConfig.general(
+    enableAutoReanchor: true, // handles active-track jumps once anchored
     tajweed: TajweedConfig(
       qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
     ),
@@ -173,8 +173,8 @@ void _anchorScorerFromMatch(
       word: m.startWordIdx + 1,
     ));
   }
-  // App-side helper: replay buffered pre-anchor epochs after stripping any
-  // Isti'adha / Basmalah prefix chars (see "Prefix Trimming & Multi-Epoch Replay").
+  // Host-app state/helper (NOT package APIs): replay buffered pre-anchor epochs
+  // after stripping any Isti'adha / Basmalah prefix chars (see "Prefix Trimming & Multi-Epoch Replay").
   for (final chunk in bufferedDiscoveryChunks) {
     final trimmed = trimLeadingPhonemes(chunk, remainingStripChars);
     if (trimmed.text.isNotEmpty || trimmed.tokens.isNotEmpty) {

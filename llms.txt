@@ -1,0 +1,34 @@
+# quran_tarteel
+
+> Offline on-device Tarteel-style Quran recitation tracking, deterministic Tajweed grading (Madd, Ghunnah, Shaddah, Qalqalah, Tashkeel, letter swaps), Hifz mistake/skip detection, active-track auto-reanchor, and 6,236-ayah voice search for Flutter & Dart powered by `quranlab_tajweedformer` (TajweedFormer V4, `^4.2.2`).
+
+Package version: `2.0.0` | Dart `^3.11.0` | Flutter `>=3.44.0` | Platforms: Android, iOS, Windows, macOS, Linux, Web.
+
+Key choices:
+- `MatchingStrictness.strict`: Zero-tolerance Hifz / exact word-by-word checking (`maxConsonantEdits: 0`, `maxVowelEdits: 0`, `maxTotalCost: 0.0`, rejects `trailingVowel`).
+- `MatchingStrictness.general` (default): Bounded tolerance for everyday fluent recitation & Tajweed grading (`TajweedEngine` emits specific `ReciterError` diagnostics instead of blunt skips).
+
+Entry points:
+- `package:quran_tarteel/quran_tarteel.dart`: Full integration (re-exports `quranlab_tajweedformer`, `scoring.dart`, `TajweedTakeDecoder`, `TajweedSessionBinder`).
+- `package:quran_tarteel/scoring.dart`: Pure scoring layer (`QuranRepository`, `QuranScorer`, `VoiceSearchController`, `TrackerConfig`, `TajweedConfig`, `SkipReason`, event and Tajweed types).
+
+## Core Documentation
+
+- [README.md](README.md): Overview, quick start with `TajweedSessionBinder`, matching presets, voice search snippet, platform setup, and license.
+- [doc/README.md](doc/README.md): Documentation index, audio-to-event data flow diagram, and `lib/` module map.
+- [doc/API_GUIDE.md](doc/API_GUIDE.md): Integration modes (`model.listen()`, existing SDK apps, raw PCM `model.session()` + `pumpPcm16`, decoupled `scoring.dart`), `QuranScorer` controls, exact `MatchingPolicy` defaults, `QuranTarteelErrorCode`, and SDK download/fallback error handling.
+- [doc/TAJWEED_RULES_AND_GRADING.md](doc/TAJWEED_RULES_AND_GRADING.md): Rule taxonomy (`1..11` from bundled `assets/words_phonemes.json`), `RecitationSpeed` acoustic duration tables, Qalqalah burst scoring (`attr_qalqalah` + `revision: 2`), `TajweedConfig` toggles, and `ReciterError` priorities.
+- [doc/SKIPPED_AND_MISMATCH_HANDLING.md](doc/SKIPPED_AND_MISMATCH_HANDLING.md): Red-word `SkipReason` (`skipped` vs `mismatch`), raw tj3 `cleanAsr` mapping patterns for consumer apps, multi-word skip contract, and choosing `MatchingStrictness.strict` vs `general`.
+
+## AI Agent & App Builder Docs
+
+- [AGENTS.md](AGENTS.md): Concise repository commands, architecture rules, verified invariants, and boundaries for coding agents.
+- [skills/quran-tarteel-integration/SKILL.md](skills/quran-tarteel-integration/SKILL.md): Dart Agent Skill (`dart run skills@ get`) with verified copy-paste integration code and anti-patterns for AI coding assistants building apps with `quran_tarteel`.
+- [doc/AI_INTEGRATION_GUIDE.md](doc/AI_INTEGRATION_GUIDE.md): Production DO/DON'T runtime invariants (continuous buffer discipline, unanchored-only page search, stale-epoch gating, native lifecycle lock, `reportRecited`, cue muting, DSP switching) and suggested host-app layout.
+
+## Optional / Advanced
+
+- [doc/VOICE_SEARCH_AND_REANCHOR.md](doc/VOICE_SEARCH_AND_REANCHOR.md): `VoiceSearchController` (Myers 64-bit fuzzy search + DP fallback on JS), `ignorePrefixes`, `ayahFilter`, `minLength`, local lookback, and `AutoReanchorFinder` active-track stall recovery.
+- [doc/HANDS_FREE_PAGE_REANCHOR.md](doc/HANDS_FREE_PAGE_REANCHOR.md): Mushaf page-scoped hands-free start blueprint (`ayahFilter` + `minLength` + prefix-trimmed multi-epoch handoff into `QuranScorer`).
+- [example/lib/main.dart](example/lib/main.dart): Minimal runnable Flutter example app.
+- [doc/web/sw.js](doc/web/sw.js): COOP/COEP + cross-origin passthrough Service Worker template for Flutter Web.

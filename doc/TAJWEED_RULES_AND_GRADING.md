@@ -106,7 +106,7 @@ All checks default to `true`; call `scorer.setTajweedMode(false)` or set all 7 f
 | :--- | :--- |
 | `correct` | Matched within `MatchingPolicy` and passed enabled Tajweed checks. |
 | `tajweedWarning` | Word recognized (cursor advances), with 1+ diagnostics in `tajweedErrors`. |
-| `skipped` | Word skipped over when reciter matched `skip` words ahead (`SpeechErrorType.delete`). |
+| `skipped` | Word skipped during forward lookahead. Sets `isStructuralSkip: true`, `skipReason` (`SkipReason.skipped` or `SkipReason.mismatch`), raw tj3 `cleanAsr`, and `tajweedErrors: null` — see [SKIPPED_AND_MISMATCH_HANDLING.md](SKIPPED_AND_MISMATCH_HANDLING.md). |
 
 Inside `event.tajweedErrors` (`List<ReciterError>?`), errors are sorted by `priority` (`0..6`) and deduplicated:
 - **Priority `0` (`ErrorCategory.normal`):** Consonant deletion/swap (`SpeechErrorType.delete` / `replace`).

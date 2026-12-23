@@ -58,7 +58,7 @@ scorer.onEvent.listen((RecitationEvent event) {
     case WordPlacementEvent():
       // Advances active cursor (no verdict)
     case WordVerdictEvent():
-      // Sets word verdict / tajweedErrors (never moves cursor)
+      // Sets verdict (correct / tajweedWarning / skipped), skipReason, cleanAsr, tajweedErrors
     case AyahCompletedEvent():
       // Ayah boundary / stream final completion
     case TrackCompletedEvent():
@@ -235,54 +235,50 @@ scorer.feedTranscript(transcriptionResult);
 
 ### `TrackerConfig`
 
-Presets (choose the right one for your reciter and grading goal):
+Presets:
 
 | Preset | Factory | `matchingStrictness` | Best For |
 | :--- | :--- | :--- | :--- |
-| **`general`** (normal — default) | `const TrackerConfig()` / `TrackerConfig.general(...)` | `MatchingStrictness.general` | **Normal, everyday recitation**. Balanced edit caps with word-length consonant cap. |
-| **`strict`** | `TrackerConfig(matchingStrictness: MatchingStrictness.strict, ...)` | `MatchingStrictness.strict` | **Professional or slow recitation**, or when **grading each word strictly**. Requires exact consonants (`maxConsonantEdits: 0`), tight vowel tolerance (`maxVowelEdits: 2`, `maxTotalCost: 2.5`). |
+| **`strict`** | `TrackerConfig(matchingStrictness: MatchingStrictness.strict, ...)` | `MatchingStrictness.strict` | **Hifz / memorization checking & strict word-by-word grading.** Rejects any vowel/consonant edit or `trailingVowel` immediately. |
+| **`general`** (default) | `const TrackerConfig()` / `TrackerConfig.general(...)` | `MatchingStrictness.general` | **Everyday fluent recitation & Tajweed-grading mode.** Lets `TajweedEngine` grade errors in context instead of blunt skips. |
 
-Preset builders default to `speed: RecitationSpeed.normal` and `enableAutoReanchor: false` — pass `speed:` and `enableAutoReanchor:` explicitly when needed. Pass `qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model)` inside `TajweedConfig(...)` when grading Qalqalah.
+Preset builders default to `speed: RecitationSpeed.normal` and `enableAutoReanchor: false`. Pass `qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model)` inside `TajweedConfig(...)` when grading Qalqalah.
 
 Fields:
 - `recitationSpeed` (`RecitationSpeed`: `fast`, `normal`, `slow`): Selects harakat duration thresholds in `TajweedEngine`. Separate from `matchingStrictness`.
-- `matchingStrictness` (`MatchingStrictness`: `strict`, `general`): Selects the `MatchingPolicy` preset (when `policy` is `null`).
+- `matchingStrictness` (`MatchingStrictness`: `strict`, `general`): Selects the `MatchingPolicy` preset when `policy` is `null`.
 - `policy` (`MatchingPolicy?`): Explicit alignment cost and edit-cap overrides.
 - `enableAutoReanchor` (`bool`, default `false`): Enables active-track recovery when dictation stalls (bidirectional by default via `ReanchorPolicy.allowBackward`).
 - `reanchorStallThreshold` (`int`, default `100`): Minimum unconsumed phonetic chars before auto-reanchor probes.
-- `reanchor` (`ReanchorPolicy`): Fine-grained query window and ambiguity thresholds.
-- For initial hands-free Mushaf page entry, multi-Surah pages, or short-verse lookup (outside active-track recovery), pair `QuranScorer` with scoped `VoiceSearchController` (`ayahFilter` & `minLength`) — see **[Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md)** and **[Hands-Free Per-Page Auto-Reanchor](HANDS_FREE_PAGE_REANCHOR.md)**.
+- `reanchor` (`ReanchorPolicy`): Query window, direction, and ambiguity thresholds.
 - `tajweed` (`TajweedConfig`): Per-rule toggles and `qalqalahTau`.
+- For hands-free Mushaf page entry outside active-track recovery, pair `QuranScorer` with scoped `VoiceSearchController` (`ayahFilter` & `minLength`) — see [Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md) and [Hands-Free Per-Page Auto-Reanchor](HANDS_FREE_PAGE_REANCHOR.md).
 
 ### `MatchingPolicy` Defaults by `MatchingStrictness`
 
-| Field | `general` (normal, default) | `strict` |
+Verified against `lib/src/config.dart` and `lib/src/dictation/word_matcher.dart`:
+
+| Field | `general` (default) | `strict` |
 | :--- | :---: | :---: |
 | `maxConsonantEdits` | `3` | `0` |
-| `maxVowelEdits` | `10` | `2` |
+| `maxVowelEdits` | `2` | `0` |
 | `maxLookaheadWords` | `3` | `3` |
-| `maxLookbackWords` | `8` | `8` |
+| `maxLookbackWords` | `8` *(recommend `0`)* | `8` *(recommend `0`)* |
 | `lookbackTargetVerdicts` | `{skipped, tajweedWarning}` | `{skipped, tajweedWarning}` |
 | `vowelEditCost` | `1.35` | `1.35` |
 | `vowelSubCost` | `0.65` | `0.65` |
 | `longToShortCost` | `0.70` | `0.70` |
 | `consonantEditCost` | `2.25` | `2.25` |
-| `maxTotalCost` | `6.5` | `2.5` |
+| `maxTotalCost` | `6.5` | `0.0` |
 
-> **Recommendation for developers:** Default to `TrackerConfig.general(...)` for most users. Switch to `TrackerConfig(matchingStrictness: MatchingStrictness.strict, ...)` for professional/slow recitation or strict word-by-word grading where wrong words must not pass as green. Custom callers can pass a custom `MatchingPolicy(...)` if needed.
->
-> **Local lookback (`maxLookbackWords` & `lookbackTargetVerdicts`):** When enabled, if a reciter re-reads a previously committed eligible word within `1..maxLookbackWords` as a strict 2-word pair `(w, w+1)` (and no forward pair matches inside the same lookback scope), the engine jumps back to `w`, invalidates words `>= w`, emits `AutoReanchorEvent` with incremented `newGenerations`, and re-commits from `w`.
-> - **Recommendation:** set `maxLookbackWords: 0` (keep it **off**) for predictable forward-only tracking without automatic backward jumps or cleared highlights (e.g., exam/grading flows, or apps handling retries manually).
-> - **Choosing `lookbackTargetVerdicts`:**
->   - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning}` — red (skipped) and tajweed warnings only (**default**)
->   - `{WordEvaluationVerdict.skipped}` — red (skipped) words only
->   - `{WordEvaluationVerdict.tajweedWarning}` — tajweed warnings only
->   - `{WordEvaluationVerdict.skipped, WordEvaluationVerdict.tajweedWarning, WordEvaluationVerdict.correct}` — all verdicts including green
->   - `{}` — disabled
-> - Note: `maxLookbackWords: 0` only turns off *local* lookback; if `enableAutoReanchor` is `true`, set `ReanchorPolicy(allowBackward: false)` as well to prevent global backward jumps.
+Runtime matching rules in `QuranDictationMatcher`:
+- **Both presets** keep **free leading skip** (`dp[i * stride] = 0.0`) so extra leading audio does not stall alignment.
+- **`general`:** Enforces a length-based hard consonant cap `min(maxConsonantEdits, refCons ~/ 4)` (`0` for 1–3 consonants, `1` for 4–7, `2` for 8+), and rescues up to **1** consonant substitution per word when the model's `altProbs` gives probability `>= 0.20` to the expected consonant.
+- **`strict`:** Zero consonant edits, zero vowel edits, `maxTotalCost: 0.0`, no `altProbs` rescue, and rejects trailing vowel tokens immediately after a matched word (`trailingVowel`).
+- **Skipped/red words:** Emit `WordEvaluationVerdict.skipped`, `isStructuralSkip: true`, `skipReason` (`SkipReason.skipped` or `SkipReason.mismatch`), raw tj3 `cleanAsr`, and `tajweedErrors: null` — see [Skipped & Mismatch Word Handling](SKIPPED_AND_MISMATCH_HANDLING.md).
+- **Local lookback:** Recommend `MatchingPolicy(maxLookbackWords: 0)` for predictable forward-only tracking (pair with `ReanchorPolicy(allowBackward: false)` if `enableAutoReanchor: true`). Details and `lookbackTargetVerdicts` options: [Voice Search & Auto-Reanchor](VOICE_SEARCH_AND_REANCHOR.md#2-auto-reanchor-autoreanchorfinder--local-lookback).
 
-Matching invariant:
-- `QuranDictationMatcher` evaluates words (plus alternate Tajweed/Waqf/Wasl pronunciations from `words_phonemes.json` via `VariantWordMatcher`) using token-level edits (`longToShortCost`, `vowelEditCost`, `vowelSubCost`, `consonantEditCost`), enforcing `maxConsonantEdits`, `maxVowelEdits`, and `maxTotalCost`.
+`QuranDictationMatcher` evaluates canonical words plus alternate Tajweed/Waqf/Wasl pronunciations from `words_phonemes.json` via `VariantWordMatcher`.
 
 ---
 

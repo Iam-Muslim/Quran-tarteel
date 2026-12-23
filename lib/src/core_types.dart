@@ -7,6 +7,11 @@ enum WordEvaluationVerdict {
   skipped,
 }
 
+enum SkipReason {
+  skipped,
+  mismatch,
+}
+
 enum QuranTarteelLogLevel {
   debug,
   info,

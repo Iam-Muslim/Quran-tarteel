@@ -137,6 +137,7 @@ class DictationSequencer {
     required String expectedPhonemes,
     double startTimestamp = 0.0,
     double endTimestamp = 0.0,
+    SkipReason? skipReason,
     List<ReciterError>? tajweedErrors,
   }) {
     onEvent(
@@ -163,6 +164,7 @@ class DictationSequencer {
       cleanAsr,
       expectedPhonemes,
       variantIndex: variantIndex,
+      skipReason: skipReason,
       errors: tajweedErrors,
     );
   }
@@ -176,6 +178,7 @@ class DictationSequencer {
     String expected, {
     int variantIndex = -1,
     int revision = 1,
+    SkipReason? skipReason,
     List<ReciterError>? errors,
   }) {
     onEvent(
@@ -187,6 +190,7 @@ class DictationSequencer {
         isStructuralSkip: isSkip,
         variantIndex: variantIndex,
         verdict: verdict,
+        skipReason: skipReason,
         cleanAsr: cleanAsr,
         expectedPhonemes: expected,
         tajweedErrors: errors,
@@ -898,6 +902,8 @@ class DictationSequencer {
     final int generation = _wordGenerations.putIfAbsent(w, () => 1);
 
     final String refText = _getWordReference(w);
+    final SkipReason skipReason =
+        asrSkipped.isEmpty ? SkipReason.skipped : SkipReason.mismatch;
 
     _log(
       () {
@@ -905,7 +911,7 @@ class DictationSequencer {
         final String reasonPart =
             rejectReason != null ? ' reason=$rejectReason' : '';
         return 'Skipped word $w (track=$trackId) '
-            'ref="$refText"$reasonPart asrSkipped="$asrSkipped" -> matched word '
+            'ref="$refText" kind=${skipReason.name}$reasonPart asrSkipped="$asrSkipped" -> matched word '
             '$matchedWordIndex ref="$matchedRef" asr="$matchedAsr"';
       },
       level: QuranTarteelLogLevel.warning,
@@ -917,7 +923,8 @@ class DictationSequencer {
       isStructuralSkip: true,
       score: 0.0,
       verdict: WordEvaluationVerdict.skipped,
-      cleanAsr: '',
+      skipReason: skipReason,
+      cleanAsr: asrSkipped,
       expectedPhonemes: refText,
     );
   }

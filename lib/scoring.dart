@@ -21,6 +21,7 @@ export 'src/config.dart'
 export 'src/core_types.dart'
     show
         WordEvaluationVerdict,
+        SkipReason,
         QuranTarteelLogLevel,
         QuranTarteelLog,
         QuranTarteelErrorCode,

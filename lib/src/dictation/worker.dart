@@ -180,6 +180,7 @@ class WordPlacementEvent extends WordEvent {
 class WordVerdictEvent extends WordEvent {
   final int revision;
   final WordEvaluationVerdict verdict;
+  final SkipReason? skipReason;
   final List<ReciterError>? tajweedErrors;
 
   const WordVerdictEvent({
@@ -190,6 +191,7 @@ class WordVerdictEvent extends WordEvent {
     required this.revision,
     required super.isStructuralSkip,
     required this.verdict,
+    this.skipReason,
     required super.cleanAsr,
     required super.expectedPhonemes,
     this.tajweedErrors,

@@ -26,5 +26,6 @@ flutter run --dart-define=QURANLAB_KEY=qlk_v1_your_api_key_here
    - **Lead Cursor:** Currently awaited word.
    - **Green:** Recited correctly with valid Tajweed.
    - **Yellow:** Recited correctly with a Tajweed timing/burst warning.
-   - **Red:** Mispronounced or skipped word.
+   - **Red:** Mispronounced or skipped word (`WordEvaluationVerdict.skipped` with `skipReason`: `SkipReason.skipped` or `SkipReason.mismatch` and raw tj3 `cleanAsr`).
 4. **Voice Navigation:** Real-time phonetic verse lookup via `VoiceSearchController`.
+5. **Matching Presets:** Pick `MatchingStrictness.strict` for zero-tolerance Hifz/exact word grading, or `TrackerConfig.general(...)` for everyday recitation and Tajweed grading.
