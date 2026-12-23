@@ -704,7 +704,8 @@ class VariantWordMatcher {
 
     if (config.policy.maxConsonantEdits == 0 &&
         config.policy.maxVowelEdits == 0 &&
-        !isFinal) {
+        !isFinal &&
+        speech) {
       final int effectiveEnd = min(asrEnd ?? asrText.length, asrText.length);
       final int matchEnd = asrOffset + bestRes.tokensConsumed;
       final String primary =

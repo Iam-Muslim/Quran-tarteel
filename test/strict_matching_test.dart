@@ -506,5 +506,33 @@ void main() {
         }
       }
     });
+
+    test('strict prefix-extension holds while speech=true and commits when speech=false without isFinal', () {
+      // Surah 59:7 word 32 (1-based) is وaتaقu with longer variant وaتaقuu.
+      final track = repo.buildRangeTrack(
+        (surah: 59, ayah: 7, word: 32),
+        (surah: 59, ayah: 7, word: 33),
+      );
+      final h = SequencerHarness.fromTrack(track, config: strictConfig);
+
+      // 1) User says the shorter form while still speaking -> holds.
+      h.feed('وaتaقu', isNewSegment: true, isFinal: false, speech: true);
+      expect(h.seq.targetWordCursor, 0);
+
+      // 2) User pauses/stops (speech=false, still isFinal=false) -> commits immediately.
+      h.feed('وaتaقu', isFinal: false, speech: false);
+      expect(h.seq.targetWordCursor, 1);
+      expect(h.verdicts.single.verdict, WordEvaluationVerdict.correct);
+      expect(h.verdicts.single.cleanAsr, 'وaتaقu');
+
+      // 3) Same shorter form followed by the extra vowel while speech=true -> commits longer form.
+      final h2 = SequencerHarness.fromTrack(track, config: strictConfig);
+      h2.feed('وaتaقu', isNewSegment: true, isFinal: false, speech: true);
+      expect(h2.seq.targetWordCursor, 0);
+      h2.feed('وaتaقuu', isFinal: false, speech: true);
+      expect(h2.seq.targetWordCursor, 1);
+      expect(h2.verdicts.single.verdict, WordEvaluationVerdict.correct);
+      expect(h2.verdicts.single.cleanAsr, 'وaتaقuu');
+    });
   });
 }
