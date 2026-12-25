@@ -24,6 +24,16 @@ void main() {
       controller.dispose();
     });
 
+    test('a controller disposed while loading stays closed', () async {
+      final controller = VoiceSearchController(
+        repository: QuranRepository()..loadJsonString(_searchJson),
+      );
+      final loading = controller.preloadIndex();
+      controller.dispose();
+      await loading;
+      expect(controller.isLoaded, isFalse);
+    });
+
     test('matches exact ayah and strips caller-supplied ignorePrefixes', () async {
       final repo = QuranRepository()..loadJsonString(_searchJson);
       final controller = VoiceSearchController(

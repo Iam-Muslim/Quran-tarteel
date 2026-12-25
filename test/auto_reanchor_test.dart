@@ -323,5 +323,175 @@ void main() {
       expect(h.reanchors.first.newWordIndex, a10);
       expect(h.seq.targetWordCursor, a12);
     });
+
+    const forwardOnly = TrackerConfig(
+      enableAutoReanchor: true,
+      reanchorStallThreshold: 30,
+      reanchor: ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15),
+    );
+
+    List<int> span(int from, int to) => [for (int i = from; i < to; i++) i];
+
+    // Reads [words] letter by letter, as one take that starts at the first.
+    // The mic restarts before the word at position [restartAt].
+    SequencerHarness read(
+      QuranTrack track,
+      List<int> words, {
+      TrackerConfig config = forwardOnly,
+      int restartAt = 0,
+    }) {
+      final h = SequencerHarness.fromTrack(
+        track,
+        startWord: words.first,
+        config: config,
+      );
+      final heard = StringBuffer();
+      for (final (i, w) in words.indexed) {
+        if (i == restartAt) heard.clear();
+        for (final ch in h.word(w).split('')) {
+          final bool first = heard.isEmpty;
+          heard.write(ch);
+          h.feed(heard.toString(), isNewSegment: first);
+        }
+      }
+      return h;
+    }
+
+    test('a rival just past the allowed distance still blocks the jump', () {
+      final track = repo.buildSurahTrack(77);
+      // Heard while the end of 77:15 is repeated; ayah 24 says it again.
+      final res = AutoReanchorFinder.findReanchor(
+        rawQuery: 'ذiلiلمuكaذiبiiنءaلaميaومaءiذ',
+        fullPhonemes: track.fullPhonemes,
+        wordBoundaries: track.wordBoundaries,
+        wordCount: track.wordCount,
+        targetWordCursor: 42,
+        config: forwardOnly.copyWith(
+          reanchor: const ReanchorPolicy(allowBackward: false),
+        ),
+      );
+      expect(res, isNull);
+    });
+
+    test('a jump to a similar ayah is undone when the reader corrects it', () {
+      final track = repo.buildSurahTrack(24);
+      final at = repo.wordOffsetInSurah(24, 21, 3);
+      final twin = repo.wordOffsetInSurah(24, 58, 3);
+      final slip = [
+        ...span(at - 2, at),
+        ...span(twin, twin + 7),
+        ...span(at, at + 12),
+      ];
+      final h = read(track, slip);
+      expect(h.reanchors.first.newWordIndex, greaterThan(at + 100));
+      expect(h.seq.targetWordCursor, at + 12);
+
+      // With lookback off nothing moves back, not even after a jump.
+      final off = read(
+        track,
+        slip,
+        config: forwardOnly.copyWith(
+          policy: const MatchingPolicy(maxLookbackWords: 0),
+        ),
+      );
+      expect(off.reanchors, hasLength(1));
+
+      // A mic restart before the correction, or a longer slip, changes nothing.
+      expect(read(track, slip, restartAt: 9).seq.targetWordCursor, at + 12);
+      final long = [
+        ...span(at - 2, at),
+        ...span(twin, twin + 16),
+        ...span(at, at + 12),
+      ];
+      expect(read(track, long).seq.targetWordCursor, at + 12);
+    });
+
+    test('a jump is undone after the last word too', () {
+      final track = repo.buildSurahTrack(3);
+      final at = repo.wordOffsetInSurah(3, 151, 1);
+      final slip = [
+        ...span(at - 2, at),
+        ...span(repo.wordOffsetInSurah(3, 200, 1), track.wordCount),
+        ...span(at, at + 16),
+      ];
+      expect(read(track, slip).seq.targetWordCursor, at + 16);
+
+      // With lookback off, both ways to turn it off, the end stays the end.
+      for (final policy in const [
+        MatchingPolicy(maxLookbackWords: 0),
+        MatchingPolicy(lookbackTargetVerdicts: {}),
+      ]) {
+        final off = read(
+          track,
+          slip,
+          config: forwardOnly.copyWith(policy: policy),
+        );
+        expect(off.seq.targetWordCursor, track.wordCount);
+      }
+    });
+
+    test('slipping again and again does not jump back and forth', () {
+      final track = repo.buildSurahTrack(24);
+      final at = repo.wordOffsetInSurah(24, 21, 3);
+      final twin = repo.wordOffsetInSurah(24, 58, 3);
+      final h = read(track, [
+        ...span(at - 2, at),
+        for (int n = 0; n < 5; n++) ...[
+          ...span(twin, twin + 7),
+          ...span(at - 2, at),
+        ],
+        ...span(at, at + 12),
+      ]);
+      // One jump and its undo, then the app stays with the reader's own place.
+      expect(h.reanchors, hasLength(2));
+      expect(h.seq.targetWordCursor, at + 12);
+    });
+
+    test('a jump lands where the reader is, not on a later repeat', () {
+      final track = repo.buildSurahTrack(113);
+      int ayah(int n) => repo.wordOffsetInSurah(113, n, 1);
+      // Ayah 2 is left out, and ayahs 3, 4 and 5 all open with the same words.
+      final h = read(track, [
+        ...span(0, ayah(2)),
+        ...span(ayah(3), track.wordCount),
+      ]);
+      expect(h.seq.targetWordCursor, track.wordCount);
+      for (int w = ayah(4) + 1; w < track.wordCount; w++) {
+        expect(h.latestVerdicts[w], WordEvaluationVerdict.correct, reason: 'w$w');
+      }
+    });
+
+    test('stuttering and repeating never lose the reader', () {
+      for (final surah in [18, 26, 55, 77, 83]) {
+        final track = repo.buildSurahTrack(surah);
+        for (int at = 12; at + 12 < track.wordCount; at += 53) {
+          int ayah = at - 1;
+          while (ayah > 0 &&
+              track.wordKeys[ayah - 1].ayah == track.wordKeys[at - 1].ayah) {
+            ayah--;
+          }
+          final repeats = <String, List<int>>{
+            'one word 8 times': [for (int n = 0; n < 8; n++) at - 1],
+            'three words 4 times': [
+              for (int n = 0; n < 4; n++) ...span(at - 3, at),
+            ],
+            'eight words again': span(at - 8, at),
+            'the ayah again': span(ayah, at),
+          };
+          for (final MapEntry(key: how, value: again) in repeats.entries) {
+            final h = read(track, [
+              ...span(at - 6, at),
+              ...again,
+              ...span(at, at + 10),
+            ]);
+            expect(
+              h.seq.targetWordCursor,
+              at + 10,
+              reason: '$surah word $at, $how: ${h.reanchors.length} jumps',
+            );
+          }
+        }
+      }
+    });
   });
 }

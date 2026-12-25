@@ -1,5 +1,5 @@
 // lib/src/tajweed/tajweed_engine.dart
-// Deterministic Tajweed grading and directional CTC blank attribution.
+// Deterministic Tajweed grading and hold measuring.
 
 import 'dart:math';
 
@@ -10,211 +10,87 @@ import 'tajweed_types.dart';
 
 export 'tajweed_types.dart';
 
-typedef PendingQalqalahSite = ({
-  List<int> predIndices,
-  String refText,
-  String predText,
-  TajweedRule rule,
-  PhonemeSpan refSpan,
-});
-
-/// Computes held acoustic duration for Shaddah, Ghunnah, Madd, and plain spans
-/// using Layer 15 CTC `log_probs` token boundaries and directional blank attribution.
+/// Measures how long a sound was held: the model writes a letter as a short
+/// spike, and the gap up to the next spike is the rest of its sound.
 class SpanDurationCalculator {
-  static const double minBlankGapSeconds = 0.040;
-  static const double defaultMaxGapSeconds = 1.25;
-  static const double longMaddMaxGapSeconds = 2.50;
-
+  /// Returns `null` when the hold cannot be known: no letter was heard after it
+  /// yet, or none before a held consonant that opens the take (its length comes
+  /// from the word before), or it lasts past its rule's limit where the reciter
+  /// may have stopped ([stopsAfter]: tokens followed by a silence or by the end
+  /// of an ayah).
   static double? measure({
     required PhoneticSpan span,
     PhoneticSpan? prevSpan,
     PhoneticSpan? nextSpan,
     required Set<int> touchedTokens,
-    required int wordRefEnd,
-    required List<double>? tokenDurations,
-    required List<double>? tokenStarts,
-    required List<double>? tokenEnds,
-    required List<double> trackingTimestamps,
+    required int lastWordToken,
+    required List<double> tokenStarts,
+    required List<double> tokenEnds,
     RecitationSpeed speed = RecitationSpeed.normal,
-    double? nextTokenStart,
+    Set<int> stopsAfter = const {},
   }) {
-    if (tokenDurations == null) return null;
     if (touchedTokens.isEmpty) return 0.0;
-
-    if (span.isPlainLetter) {
-      final int lastT = touchedTokens.reduce(max);
-      final bool isWordEnd = span.refEnd == wordRefEnd;
-      final bool nextIsPlain = !isWordEnd && (nextSpan?.isPlainLetter ?? false);
-      double maxTokenDur = 0.0;
-      for (final t in touchedTokens) {
-        if (t < 0 || t >= tokenDurations.length) continue;
-        double d = tokenDurations[t];
-        if (t < lastT || nextIsPlain) {
-          final gap = _continuationGap(
-            lastT: t,
-            tokenStarts: tokenStarts,
-            tokenEnds: tokenEnds,
-            trackingTimestamps: trackingTimestamps,
-            maxGap: defaultMaxGapSeconds,
-          );
-          if (gap != null) d += gap;
-        }
-        if (d > maxTokenDur) maxTokenDur = d;
-      }
-      return maxTokenDur;
-    }
-
-    double baseDuration = 0.0;
-    for (final t in touchedTokens) {
-      if (t >= 0 && t < tokenDurations.length) {
-        baseDuration += tokenDurations[t];
-      }
-    }
-
-    if (!span.isHeldDurationRule || span.rule == null) {
-      return baseDuration;
-    }
-
     final int firstT = touchedTokens.reduce(min);
     final int lastT = touchedTokens.reduce(max);
-    final bool isWordEnd = span.refEnd == wordRefEnd;
+    if (firstT < 0 || lastT >= tokenEnds.length) return null;
 
-    if (span.isMadd) {
-      final int ruleId = span.rule!.ruleId;
-      final bool is6HarakatCapable =
-          ruleId == 4 ||
-          ruleId == 5 ||
-          ruleId == 6 ||
-          ruleId == 7;
-      final double maxGap = is6HarakatCapable
-          ? longMaddMaxGapSeconds
-          : defaultMaxGapSeconds;
+    double spike(int t) => tokenEnds[t] - tokenStarts[t];
+    double? gapAfter(int t) => t < 0 || t + 1 >= tokenStarts.length
+        ? null
+        : max(0.0, tokenStarts[t + 1] - tokenEnds[t]);
 
-      final double? rawAfter = _continuationGap(
-        lastT: lastT,
-        tokenStarts: tokenStarts,
-        tokenEnds: tokenEnds,
-        trackingTimestamps: trackingTimestamps,
-        maxGap: maxGap,
-        nullOnPause: isWordEnd,
-        nextTokenStart: isWordEnd ? nextTokenStart : null,
-      );
-      if (rawAfter == null) return null;
-      return baseDuration +
-          _shareGap(
-            rawGap: rawAfter,
-            leftSpan: span,
-            rightSpan: nextSpan,
-            takeLeft: true,
-            speed: speed,
-          );
+    if (span.isPlainLetter) {
+      // The gap before a vowelless letter holds that letter, not the vowel.
+      final bool ownsGap = lastT < lastWordToken &&
+          nextSpan != null &&
+          nextSpan.isPlainLetter &&
+          nextSpan.refText.length > 1;
+      return touchedTokens
+          .map((t) =>
+              spike(t) + (t < lastT || ownsGap ? gapAfter(t) ?? 0.0 : 0.0))
+          .reduce(max);
     }
 
-    final double rawBefore = _closureGap(
-      firstT: firstT,
-      tokenStarts: tokenStarts,
-      tokenEnds: tokenEnds,
-    );
-    final double? rawAfter = _continuationGap(
-      lastT: lastT,
-      tokenStarts: tokenStarts,
-      tokenEnds: tokenEnds,
-      trackingTimestamps: trackingTimestamps,
-      maxGap: defaultMaxGapSeconds,
-      nullOnPause: isWordEnd,
-      nextTokenStart: isWordEnd ? nextTokenStart : null,
-    );
-    if (rawAfter == null) return null;
+    final double spikes =
+        touchedTokens.fold(0.0, (sum, t) => sum + spike(t));
+    if (!span.isHeldDurationRule) return spikes;
 
-    final double beforeShare = _shareGap(
-      rawGap: rawBefore,
-      leftSpan: prevSpan,
-      rightSpan: span,
-      takeLeft: false,
-      speed: speed,
-    );
-    final double afterShare = _shareGap(
-      rawGap: rawAfter,
-      leftSpan: span,
-      rightSpan: nextSpan,
-      takeLeft: true,
-      speed: speed,
-    );
-    return baseDuration + min(defaultMaxGapSeconds, beforeShare + afterShare);
+    // A long vowel's spike opens its hold; a held consonant's sits inside it.
+    final bool opensHold =
+        PhoneticSymbols.isVowelChar(span.baseChar.codeUnitAt(0));
+    final double? before = opensHold ? 0.0 : gapAfter(firstT - 1);
+    final double? after = gapAfter(lastT);
+    if (before == null || after == null) return null;
+    final double held = spikes +
+        _shareGap(before, prevSpan, span, speed, takeLeft: false) +
+        _shareGap(after, span, nextSpan, speed, takeLeft: true);
+    final bool crossesWord =
+        lastT >= lastWordToken || (!opensHold && prevSpan == null);
+    final bool mayBeStop = crossesWord &&
+        (stopsAfter.contains(lastT) || stopsAfter.contains(firstT - 1));
+    return mayBeStop && held > span.rule!.getThreshold(speed).maxSeconds
+        ? null
+        : held;
   }
 
-  static double _shareGap({
-    required double rawGap,
-    required PhoneticSpan? leftSpan,
-    required PhoneticSpan? rightSpan,
+  /// Splits the gap between two held sounds by their target lengths; what is
+  /// left over once the second has its own belongs to the first.
+  static double _shareGap(
+    double gap,
+    PhoneticSpan? left,
+    PhoneticSpan? right,
+    RecitationSpeed speed, {
     required bool takeLeft,
-    required RecitationSpeed speed,
   }) {
-    final bool eligible = takeLeft
-        ? (rightSpan != null && (rightSpan.isShaddah || rightSpan.isGhunnah))
-        : (leftSpan != null && leftSpan.isHeldDurationRule);
-    if (rawGap <= 0.0 ||
-        !eligible ||
-        leftSpan?.rule == null ||
-        rightSpan?.rule == null) {
-      return rawGap;
-    }
-    final double leftT = leftSpan!.rule!.getRequiredDuration(speed);
-    final double rightT = rightSpan!.rule!.getRequiredDuration(speed);
-    final double total = leftT + rightT;
-    return total > 0.0 ? rawGap * ((takeLeft ? leftT : rightT) / total) : rawGap;
-  }
-
-  static double _closureGap({
-    required int firstT,
-    required List<double>? tokenStarts,
-    required List<double>? tokenEnds,
-  }) {
-    if (firstT <= 0 ||
-        tokenStarts == null ||
-        tokenEnds == null ||
-        firstT >= tokenStarts.length ||
-        (firstT - 1) >= tokenEnds.length) {
-      return 0.0;
-    }
-    final double gap = tokenStarts[firstT] - tokenEnds[firstT - 1];
-    return (gap >= minBlankGapSeconds && gap < defaultMaxGapSeconds)
-        ? gap
-        : 0.0;
-  }
-
-  static double? _continuationGap({
-    required int lastT,
-    required List<double>? tokenStarts,
-    required List<double>? tokenEnds,
-    required List<double> trackingTimestamps,
-    double maxGap = defaultMaxGapSeconds,
-    bool nullOnPause = false,
-    double? nextTokenStart,
-  }) {
-    if (lastT < 0 || tokenEnds == null || lastT >= tokenEnds.length) {
-      return 0.0;
-    }
-    double gap = 0.0;
-    if (tokenStarts != null && (lastT + 1) < tokenStarts.length) {
-      gap = tokenStarts[lastT + 1] - tokenEnds[lastT];
-    } else if (nextTokenStart != null) {
-      gap = nextTokenStart - tokenEnds[lastT];
-    } else {
-      if (trackingTimestamps.isNotEmpty) {
-        gap = trackingTimestamps.last - tokenEnds[lastT];
-      }
-      // At a live word-end frontier with no following token or post-token gap
-      // yet, the trailing blank hold cannot be measured reliably; skip duration
-      // grading rather than delaying commit until the next word arrives.
-      if (nullOnPause && gap < minBlankGapSeconds) {
-        return null;
-      }
-    }
-    if (gap >= maxGap && nullOnPause) {
-      return null;
-    }
-    return (gap >= minBlankGapSeconds && gap < maxGap) ? gap : 0.0;
+    final bool shared = left != null &&
+        right != null &&
+        left.isHeldDurationRule &&
+        (right.isShaddah || right.isGhunnah);
+    if (!shared) return gap;
+    final double leftT = left.rule!.getRequiredDuration(speed);
+    final double rightT = right.rule!.getRequiredDuration(speed);
+    final double rightGap = min(rightT, gap * rightT / (leftT + rightT));
+    return takeLeft ? gap - rightGap : rightGap;
   }
 }
 
@@ -349,36 +225,34 @@ class TajweedEngine {
     );
   }
 
-  List<ReciterError>? evaluateWord({
+  /// Grades one word. `undecided` is true while a check needs sound that was not
+  /// heard yet: the letter after a held one, or the rest of a qalqalah burst.
+  ({List<ReciterError>? errors, bool undecided}) evaluateWord({
     required int wordId,
     required List<PhonemeGroupAlignment> trace,
     required String fullPhonemes,
     required List<int> wordBoundaries,
     required String currentAsrText,
-    required List<double> trackingTimestamps,
-    List<TokenNeuralAcoustics>? trackingAcoustics,
-    List<int>? charTokenIndices,
-    List<double>? tokenDurations,
-    List<double>? tokenStarts,
-    List<double>? tokenEnds,
+    List<TokenNeuralAcoustics> trackingAcoustics = const [],
+    List<int> charTokenIndices = const [],
+    List<double> tokenStarts = const [],
+    List<double> tokenEnds = const [],
     required int tokensConsumed,
     List<WordTajweedRule> expectedWordRules = const [],
     List<int>? charRuleClasses,
     String? variantForm,
     List<int>? variantClasses,
     int variantIndex = -1,
-    List<PendingQalqalahSite>? pendingQalqalahOut,
+    Set<int> silentAfter = const {},
+    bool endsAyah = false,
   }) {
-    if (!config.isAnyCheckEnabled || trace.isEmpty) return null;
-    double? nextTokenStart;
-    if (charTokenIndices != null &&
-        tokenStarts != null &&
-        tokensConsumed < charTokenIndices.length) {
-      final int nextTokIdx = charTokenIndices[tokensConsumed];
-      if (nextTokIdx >= 0 && nextTokIdx < tokenStarts.length) {
-        nextTokenStart = tokenStarts[nextTokIdx];
-      }
+    if (!config.isAnyCheckEnabled || trace.isEmpty) {
+      return (errors: null, undecided: false);
     }
+    final int lastWordToken =
+        tokensConsumed > 0 && tokensConsumed <= charTokenIndices.length
+            ? charTokenIndices[tokensConsumed - 1]
+            : -1;
     final resolved = _resolveWordSpans(
       wordId,
       fullPhonemes,
@@ -388,12 +262,14 @@ class TajweedEngine {
       variantForm,
       variantClasses,
     );
-    if (resolved == null) return null;
+    if (resolved == null) return (errors: null, undecided: false);
     final int wordRefStart = resolved.wordRefStart;
     final int wordRefEnd = resolved.wordRefEnd;
     final spans = resolved.spans;
+    final stopsAfter = {...silentAfter, if (endsAyah) lastWordToken};
 
     final List<ReciterError> wordErrors = [];
+    bool undecided = false;
     final List<String>? traceParts = onDebugLog != null ? [] : null;
     for (int sIdx = 0; sIdx < spans.length; sIdx++) {
       final span = spans[sIdx];
@@ -418,21 +294,22 @@ class TajweedEngine {
         prevSpan: prevSpan,
         nextSpan: nextSpan,
         touchedTokens: asr.touchedTokens,
-        wordRefEnd: wordRefEnd,
-        tokenDurations: tokenDurations,
+        lastWordToken: lastWordToken,
         tokenStarts: tokenStarts,
         tokenEnds: tokenEnds,
-        trackingTimestamps: trackingTimestamps,
         speed: recitationSpeed,
-        nextTokenStart: nextTokenStart,
+        stopsAfter: stopsAfter,
       );
+      if (spanDuration == null &&
+              asr.touchedTokens.contains(tokenEnds.length - 1) ||
+          asr.touchedTokens.isNotEmpty &&
+              span.isQalqalah &&
+              config.checkQalqalah &&
+              !asr.acoustics.isQalqalahComplete &&
+              !asr.acoustics.hasQalqalahGap) {
+        undecided = true;
+      }
 
-      bool qalqalahPending = false;
-      final PhonemeSpan refSpan = (
-        variantIndex: variantIndex,
-        start: span.refStart - wordRefStart,
-        end: span.refEnd - wordRefStart,
-      );
       wordErrors.addAll(
         evaluateSpan(
           span: span,
@@ -440,34 +317,25 @@ class TajweedEngine {
           spanDuration: spanDuration,
           spanAcoustics: asr.acoustics,
           wordRefEnd: wordRefEnd,
-          refSpan: refSpan,
+          refSpan: (
+            variantIndex: variantIndex,
+            start: span.refStart - wordRefStart,
+            end: span.refEnd - wordRefStart,
+          ),
           traceOut: traceParts,
-          onPendingQalqalah:
-              (pendingQalqalahOut != null && asr.alignedConsIndices.isNotEmpty)
-                  ? () => qalqalahPending = true
-                  : null,
         ),
       );
-      if (qalqalahPending && pendingQalqalahOut != null) {
-        pendingQalqalahOut.add((
-          predIndices: asr.alignedConsIndices,
-          refText: span.refText,
-          predText: asr.predText,
-          rule: span.rule is QalqalahRule
-              ? span.rule!
-              : QalqalahRule(span.qalqalahLevel),
-          refSpan: refSpan,
-        ));
-      }
     }
 
-    if (traceParts != null && traceParts.isNotEmpty) {
+    if (traceParts != null && traceParts.isNotEmpty && !undecided) {
       onDebugLog!('w$wordId ${traceParts.join(' | ')}');
     }
 
-    return wordErrors.isEmpty
-        ? null
-        : (wordErrors..sort((a, b) => a.priority.compareTo(b.priority)));
+    wordErrors.sort((a, b) => a.priority.compareTo(b.priority));
+    return (
+      errors: wordErrors.isEmpty ? null : wordErrors,
+      undecided: undecided,
+    );
   }
 
   List<ReciterError> evaluateSpan({
@@ -478,22 +346,45 @@ class TajweedEngine {
     required int wordRefEnd,
     PhonemeSpan? refSpan,
     List<String>? traceOut,
-    void Function()? onPendingQalqalah,
   }) {
     if (!config.isAnyCheckEnabled) return const [];
     final List<ReciterError> errors = [];
     final List<String>? checks =
         (traceOut != null || onDebugLog != null) ? [] : null;
-    void flushTrace() {
-      if (checks == null || checks.isEmpty) return;
-      final entry = '"${span.refText}"->"$predText" ${checks.join(',')}';
-      if (traceOut != null) {
-        traceOut.add(entry);
-      } else {
-        onDebugLog!(entry);
+    void addError(
+      ErrorCategory type,
+      SpeechErrorType speechType, {
+      TajweedDurationStatus? status,
+      TajweedRule? rule,
+      double? actual,
+    }) =>
+        errors.add(
+          ReciterError(
+            errorType: type,
+            speechErrorType: speechType,
+            durationStatus: status,
+            expectedPh: span.refText,
+            predictedPh: predText,
+            expectedRule: rule,
+            expectedDuration:
+                actual == null ? null : rule?.getRequiredDuration(recitationSpeed),
+            actualDuration: actual,
+            refSpan: refSpan,
+          ),
+        );
+    List<ReciterError> finish() {
+      if (checks != null && checks.isNotEmpty) {
+        final entry = '"${span.refText}"->"$predText" ${checks.join(',')}';
+        traceOut != null ? traceOut.add(entry) : onDebugLog!(entry);
       }
+      return errors;
     }
 
+    final bool checkDuration = (span.isMadd && config.checkMadd) ||
+        (span.isGhunnah && config.checkGhunnah) ||
+        (span.isShaddah && config.checkShaddah) ||
+        (span.isPlainLetter && config.checkPlainLetters);
+    final bool checkQalqalah = span.isQalqalah && config.checkQalqalah;
     final bool isVowelOnlySpan =
         span.baseChar.isNotEmpty &&
         PhoneticSymbols.isVowelChar(span.baseChar.codeUnitAt(0)) &&
@@ -503,136 +394,75 @@ class TajweedEngine {
     if (!isVowelOnlySpan && span.refText.isNotEmpty) {
       final String refCons = _uniqueConsonants(span.refText);
       final String predCons = _uniqueConsonants(predText);
-      final bool soundMissing =
-          predText.isEmpty || (refCons.isNotEmpty && predCons.isEmpty);
-      if (soundMissing) {
-        final bool ruleEnabled =
-            (span.isMadd && config.checkMadd) ||
-            (span.isGhunnah && config.checkGhunnah) ||
-            (span.isShaddah && config.checkShaddah) ||
-            (span.isQalqalah && config.checkQalqalah);
-        if (span.isTajweedSite && ruleEnabled) {
+      if (predText.isEmpty || (refCons.isNotEmpty && predCons.isEmpty)) {
+        if (span.isTajweedSite && (checkDuration || checkQalqalah)) {
           final rule = (span.isQalqalah && !config.checkShaddah)
               ? QalqalahRule(span.qalqalahLevel)
               : span.rule!;
           checks?.add('${rule.ruleType.name}:del');
-          errors.add(
-            ReciterError(
-              errorType: ErrorCategory.tajweed,
-              speechErrorType: SpeechErrorType.delete,
-              durationStatus: TajweedDurationStatus.underheld,
-              expectedPh: span.refText,
-              predictedPh: predText,
-              expectedRule: rule,
-              expectedDuration: rule.getRequiredDuration(recitationSpeed),
-              actualDuration: 0.0,
-              refSpan: refSpan,
-            ),
+          addError(
+            ErrorCategory.tajweed,
+            SpeechErrorType.delete,
+            status: TajweedDurationStatus.underheld,
+            rule: rule,
+            actual: 0.0,
           );
         } else if (config.checkLetterSwap && refCons.isNotEmpty) {
           checks?.add('letter:del');
-          errors.add(
-            ReciterError(
-              errorType: ErrorCategory.normal,
-              speechErrorType: SpeechErrorType.delete,
-              expectedPh: span.refText,
-              predictedPh: predText,
-              refSpan: refSpan,
-            ),
-          );
+          addError(ErrorCategory.normal, SpeechErrorType.delete);
         } else {
           checks?.add('letter:missing');
         }
-        flushTrace();
-        return errors;
+        return finish();
       }
 
-      if (config.checkLetterSwap && refCons.isNotEmpty) {
+      if (config.checkLetterSwap &&
+          refCons.isNotEmpty &&
+          predCons != refCons) {
         final int compareLen = min(refCons.length, predCons.length);
-        bool replaced = false;
-        for (int i = 0; i < compareLen; i++) {
-          if (refCons.codeUnitAt(i) != predCons.codeUnitAt(i)) {
-            checks?.add('letter:swap');
-            errors.add(
-              ReciterError(
-                errorType: ErrorCategory.normal,
-                speechErrorType: SpeechErrorType.replace,
-                expectedPh: span.refText,
-                predictedPh: predText,
-                refSpan: refSpan,
-              ),
-            );
-            replaced = true;
-            break;
-          }
-        }
-        if (!replaced && predCons.length != refCons.length) {
-          final isDel = predCons.length < refCons.length;
-          checks?.add('letter:${isDel ? 'del' : 'ins'}');
-          errors.add(
-            ReciterError(
-              errorType: ErrorCategory.normal,
-              speechErrorType: isDel
-                  ? SpeechErrorType.delete
-                  : SpeechErrorType.insert,
-              expectedPh: span.refText,
-              predictedPh: predText,
-              refSpan: refSpan,
-            ),
-          );
-        }
-        if (errors.isNotEmpty) {
-          flushTrace();
-          return errors;
-        }
+        final (label, type) = refCons.substring(0, compareLen) !=
+                predCons.substring(0, compareLen)
+            ? ('swap', SpeechErrorType.replace)
+            : predCons.length < refCons.length
+                ? ('del', SpeechErrorType.delete)
+                : ('ins', SpeechErrorType.insert);
+        checks?.add('letter:$label');
+        addError(ErrorCategory.normal, type);
+        return finish();
       }
     }
 
     // 2. Duration check (Madd, Ghunnah, Shaddah, plain letters).
-    final bool checkDuration =
-        (span.isMadd && config.checkMadd) ||
-        (span.isGhunnah && config.checkGhunnah) ||
-        (span.isShaddah && config.checkShaddah) ||
-        (span.isPlainLetter && config.checkPlainLetters);
     if (checkDuration && span.rule != null) {
       final rule = span.rule!;
       if (spanDuration == null) {
         if (!span.isPlainLetter) checks?.add('${rule.ruleType.name}:noDur');
       } else {
-        final double req = rule.getRequiredDuration(recitationSpeed);
         final status = rule.checkDurationStatus(spanDuration, recitationSpeed);
-        if (!span.isPlainLetter || status != TajweedDurationStatus.valid) {
+        final bool valid = status == TajweedDurationStatus.valid;
+        if (!span.isPlainLetter || !valid) {
           checks?.add(
-            '${rule.ruleType.name}:${spanDuration.toStringAsFixed(2)}/${req.toStringAsFixed(2)}:'
-            '${status == TajweedDurationStatus.valid ? 'ok' : status.name}',
+            '${rule.ruleType.name}:${spanDuration.toStringAsFixed(2)}/'
+            '${rule.getRequiredDuration(recitationSpeed).toStringAsFixed(2)}:'
+            '${valid ? 'ok' : status.name}',
           );
         }
-        if (status == TajweedDurationStatus.underheld ||
-            status == TajweedDurationStatus.overheld) {
-          errors.add(
-            ReciterError(
-              errorType: ErrorCategory.tajweed,
-              speechErrorType: SpeechErrorType.replace,
-              durationStatus: status,
-              expectedPh: span.refText,
-              predictedPh: predText,
-              expectedRule: rule,
-              expectedDuration: req,
-              actualDuration: spanDuration,
-              refSpan: refSpan,
-            ),
+        if (!valid) {
+          addError(
+            ErrorCategory.tajweed,
+            SpeechErrorType.replace,
+            status: status,
+            rule: rule,
+            actual: spanDuration,
           );
         }
       }
     }
 
     // 3. Qalqalah neural score check (independent of duration).
-    if (!span.isMadd && span.isQalqalah && config.checkQalqalah) {
-      final TajweedRule rule = span.rule is QalqalahRule
-          ? span.rule!
-          : QalqalahRule(span.qalqalahLevel);
-      final double? effectiveTau = config.qalqalahTau;
-      if (effectiveTau == null) {
+    if (!span.isMadd && checkQalqalah) {
+      final double? tau = config.qalqalahTau;
+      if (tau == null) {
         throw const QuranTarteelException(
           QuranTarteelErrorCode.missingCalibrationThreshold,
           'TajweedConfig.qalqalahTau is required when checkQalqalah is enabled',
@@ -642,29 +472,24 @@ class TajweedEngine {
       if (score == null ||
           !spanAcoustics.isQalqalahComplete ||
           spanAcoustics.hasQalqalahGap) {
-        if (!spanAcoustics.hasQalqalahGap) onPendingQalqalah?.call();
         checks?.add(
           'q:abstain(c=${spanAcoustics.isQalqalahComplete},g=${spanAcoustics.hasQalqalahGap})',
         );
-      } else if (score < effectiveTau) {
-        checks?.add(
-          'q:${score.toStringAsFixed(3)}/${effectiveTau.toStringAsFixed(3)}:fail',
-        );
-        errors.add(
-          ReciterError(
-            errorType: ErrorCategory.tajweed,
-            speechErrorType: SpeechErrorType.replace,
-            durationStatus: TajweedDurationStatus.underheld,
-            expectedPh: span.refText,
-            predictedPh: predText,
-            expectedRule: rule,
-            refSpan: refSpan,
-          ),
-        );
       } else {
         checks?.add(
-          'q:${score.toStringAsFixed(3)}/${effectiveTau.toStringAsFixed(3)}:ok',
+          'q:${score.toStringAsFixed(3)}/${tau.toStringAsFixed(3)}:'
+          '${score < tau ? 'fail' : 'ok'}',
         );
+        if (score < tau) {
+          addError(
+            ErrorCategory.tajweed,
+            SpeechErrorType.replace,
+            status: TajweedDurationStatus.underheld,
+            rule: span.rule is QalqalahRule
+                ? span.rule!
+                : QalqalahRule(span.qalqalahLevel),
+          );
+        }
       }
     }
 
@@ -673,17 +498,14 @@ class TajweedEngine {
     if (config.checkTashkeel) {
       final String refVowels = _extractVowels(span.refText);
       final String predVowels = _extractVowels(predText);
-      final bool isTerminalDrop =
-          span.refEnd == wordRefEnd && predVowels.isEmpty;
-      final bool sameMaddVowelOnly =
-          span.isMadd &&
-          refVowels.isNotEmpty &&
-          predVowels.isNotEmpty &&
-          refVowels.codeUnits.every((c) => c == refVowels.codeUnitAt(0)) &&
-          predVowels.codeUnits.every((c) => c == refVowels.codeUnitAt(0));
-      if ((refVowels.isNotEmpty || predVowels.isNotEmpty) &&
-          refVowels != predVowels) {
-        if (isTerminalDrop) {
+      if (refVowels != predVowels) {
+        final bool sameMaddVowelOnly = span.isMadd &&
+            refVowels.isNotEmpty &&
+            predVowels.isNotEmpty &&
+            (refVowels + predVowels)
+                .codeUnits
+                .every((c) => c == refVowels.codeUnitAt(0));
+        if (span.refEnd == wordRefEnd && predVowels.isEmpty) {
           checks?.add('v:skip(terminalDrop:$refVowels)');
         } else if (sameMaddVowelOnly) {
           checks?.add('v:skip(maddOnly:$refVowels->$predVowels)');
@@ -691,23 +513,17 @@ class TajweedEngine {
           checks?.add(
             'v:${predVowels.isEmpty ? 'del' : 'swap'}($refVowels->$predVowels)',
           );
-          errors.add(
-            ReciterError(
-              errorType: ErrorCategory.tashkeel,
-              speechErrorType: predVowels.isEmpty
-                  ? SpeechErrorType.delete
-                  : SpeechErrorType.replace,
-              expectedPh: span.refText,
-              predictedPh: predText,
-              refSpan: refSpan,
-            ),
+          addError(
+            ErrorCategory.tashkeel,
+            predVowels.isEmpty
+                ? SpeechErrorType.delete
+                : SpeechErrorType.replace,
           );
         }
       }
     }
 
-    flushTrace();
-    return errors;
+    return finish();
   }
 
   static String _uniqueConsonants(String text) {
@@ -736,19 +552,21 @@ class TajweedEngine {
     return sb.toString();
   }
 
-  static _AggregatedSpan _aggregateSpanAsr({
+  static ({
+    String predText,
+    Set<int> touchedTokens,
+    TokenNeuralAcoustics acoustics,
+  }) _aggregateSpanAsr({
     required List<PhonemeGroupAlignment> spanAlignments,
     required String currentAsrText,
-    required List<TokenNeuralAcoustics>? trackingAcoustics,
-    required List<int>? charTokenIndices,
+    required List<TokenNeuralAcoustics> trackingAcoustics,
+    required List<int> charTokenIndices,
   }) {
     final predBuf = StringBuffer();
     final usedPredIndices = <int>{};
     final touchedTokens = <int>{};
-    final alignedConsIndices = <int>[];
-    double? maxQalqalah;
-    bool qalqalahComplete = false;
-    bool qalqalahGap = false;
+    double? qalqalah;
+    bool hasGap = false;
 
     for (final a in spanAlignments) {
       final int predIdx = a.predIdx;
@@ -756,54 +574,30 @@ class TajweedEngine {
 
       final int code = currentAsrText.codeUnitAt(predIdx);
       predBuf.writeCharCode(code);
-      if (a.opType == AlignmentOp.insert) continue;
-      if (usedPredIndices.add(predIdx)) {
-        if (charTokenIndices != null && predIdx < charTokenIndices.length) {
-          touchedTokens.add(charTokenIndices[predIdx]);
-        }
-        if (trackingAcoustics != null &&
-            predIdx < trackingAcoustics.length &&
-            !PhoneticSymbols.isVowelChar(code)) {
-          alignedConsIndices.add(predIdx);
-          final ac = trackingAcoustics[predIdx];
-          if (ac.hasQalqalahGap) {
-            qalqalahGap = true;
-          }
-          if (ac.isQalqalahComplete && ac.qalqalahScore != null) {
-            qalqalahComplete = true;
-            if (maxQalqalah == null || ac.qalqalahScore! > maxQalqalah) {
-              maxQalqalah = ac.qalqalahScore;
-            }
-          }
+      if (a.opType == AlignmentOp.insert || !usedPredIndices.add(predIdx)) {
+        continue;
+      }
+      if (predIdx < charTokenIndices.length) {
+        touchedTokens.add(charTokenIndices[predIdx]);
+      }
+      if (predIdx < trackingAcoustics.length &&
+          !PhoneticSymbols.isVowelChar(code)) {
+        final ac = trackingAcoustics[predIdx];
+        if (ac.hasQalqalahGap) hasGap = true;
+        if (ac.isQalqalahComplete && ac.qalqalahScore != null) {
+          qalqalah = max(qalqalah ?? 0.0, ac.qalqalahScore!);
         }
       }
     }
 
-    return _AggregatedSpan(
+    return (
       predText: predBuf.toString(),
       touchedTokens: touchedTokens,
-      alignedConsIndices: alignedConsIndices,
-      acoustics: (usedPredIndices.isNotEmpty)
-          ? TokenNeuralAcoustics(
-              qalqalahScore: qalqalahGap ? null : maxQalqalah,
-              isQalqalahComplete: !qalqalahGap && qalqalahComplete,
-              hasQalqalahGap: qalqalahGap,
-            )
-          : const TokenNeuralAcoustics(),
+      acoustics: TokenNeuralAcoustics(
+        qalqalahScore: hasGap ? null : qalqalah,
+        isQalqalahComplete: !hasGap && qalqalah != null,
+        hasQalqalahGap: hasGap,
+      ),
     );
   }
-}
-
-class _AggregatedSpan {
-  final String predText;
-  final Set<int> touchedTokens;
-  final List<int> alignedConsIndices;
-  final TokenNeuralAcoustics acoustics;
-
-  const _AggregatedSpan({
-    required this.predText,
-    required this.touchedTokens,
-    required this.alignedConsIndices,
-    required this.acoustics,
-  });
 }

@@ -57,33 +57,34 @@ class AcousticThreshold {
   }
 }
 
+// Two counts in `fast`, four in `normal`, six in `slow`.
 const Map<RecitationSpeed, AcousticThreshold> _waqfVariableMaddThresholds = {
-  RecitationSpeed.fast: AcousticThreshold(0.120, 0.240, 1.800),
-  RecitationSpeed.normal: AcousticThreshold(0.300, 0.600, 2.200),
-  RecitationSpeed.slow: AcousticThreshold(0.500, 1.080, 2.500),
+  RecitationSpeed.fast: AcousticThreshold(0.110, 0.240, 1.800),
+  RecitationSpeed.normal: AcousticThreshold(0.450, 0.600, 2.200),
+  RecitationSpeed.slow: AcousticThreshold(0.800, 1.080, 2.500),
 };
 
 const Map<TajweedRuleType, Map<RecitationSpeed, AcousticThreshold>>
     _ruleThresholdTable = {
   TajweedRuleType.maddNormal: {
-    RecitationSpeed.fast: AcousticThreshold(0.075, 0.240, 0.600),
-    RecitationSpeed.normal: AcousticThreshold(0.150, 0.300, 0.700),
-    RecitationSpeed.slow: AcousticThreshold(0.180, 0.360, 0.850),
+    RecitationSpeed.fast: AcousticThreshold(0.110, 0.240, 0.800),
+    RecitationSpeed.normal: AcousticThreshold(0.180, 0.300, 0.850),
+    RecitationSpeed.slow: AcousticThreshold(0.220, 0.360, 1.000),
   },
   TajweedRuleType.maddMonfasel: {
-    RecitationSpeed.fast: AcousticThreshold(0.180, 0.240, 0.800),
-    RecitationSpeed.normal: AcousticThreshold(0.450, 0.600, 1.400),
-    RecitationSpeed.slow: AcousticThreshold(0.650, 0.900, 1.800),
+    RecitationSpeed.fast: AcousticThreshold(0.110, 0.240, 1.800),
+    RecitationSpeed.normal: AcousticThreshold(0.450, 0.600, 2.000),
+    RecitationSpeed.slow: AcousticThreshold(0.650, 0.900, 2.500),
   },
   TajweedRuleType.maddMottasel: {
-    RecitationSpeed.fast: AcousticThreshold(0.350, 0.480, 1.200),
-    RecitationSpeed.normal: AcousticThreshold(0.450, 0.600, 1.500),
-    RecitationSpeed.slow: AcousticThreshold(0.650, 0.900, 1.800),
+    RecitationSpeed.fast: AcousticThreshold(0.350, 0.480, 2.200),
+    RecitationSpeed.normal: AcousticThreshold(0.450, 0.600, 2.500),
+    RecitationSpeed.slow: AcousticThreshold(0.650, 0.900, 2.800),
   },
   TajweedRuleType.maddMottaselPause: {
-    RecitationSpeed.fast: AcousticThreshold(0.350, 0.480, 1.800),
-    RecitationSpeed.normal: AcousticThreshold(0.450, 0.600, 2.000),
-    RecitationSpeed.slow: AcousticThreshold(0.800, 1.080, 2.500),
+    RecitationSpeed.fast: AcousticThreshold(0.350, 0.480, 2.200),
+    RecitationSpeed.normal: AcousticThreshold(0.450, 0.600, 2.500),
+    RecitationSpeed.slow: AcousticThreshold(0.800, 1.080, 3.000),
   },
   TajweedRuleType.maddAared: _waqfVariableMaddThresholds,
   TajweedRuleType.maddLeen: _waqfVariableMaddThresholds,
@@ -93,14 +94,14 @@ const Map<TajweedRuleType, Map<RecitationSpeed, AcousticThreshold>>
     RecitationSpeed.slow: AcousticThreshold(0.850, 1.080, 4.500),
   },
   TajweedRuleType.ghunnah: {
-    RecitationSpeed.fast: AcousticThreshold(0.180, 0.240, 0.850),
-    RecitationSpeed.normal: AcousticThreshold(0.225, 0.300, 0.850),
-    RecitationSpeed.slow: AcousticThreshold(0.270, 0.360, 1.600),
+    RecitationSpeed.fast: AcousticThreshold(0.260, 0.360, 1.100),
+    RecitationSpeed.normal: AcousticThreshold(0.300, 0.450, 1.300),
+    RecitationSpeed.slow: AcousticThreshold(0.380, 0.600, 1.700),
   },
   TajweedRuleType.shaddah: {
     RecitationSpeed.fast: AcousticThreshold(0.140, 0.200, 0.650),
-    RecitationSpeed.normal: AcousticThreshold(0.160, 0.220, 0.850),
-    RecitationSpeed.slow: AcousticThreshold(0.190, 0.260, 1.000),
+    RecitationSpeed.normal: AcousticThreshold(0.180, 0.280, 0.850),
+    RecitationSpeed.slow: AcousticThreshold(0.220, 0.360, 1.000),
   },
   TajweedRuleType.plainLetter: {
     RecitationSpeed.fast: AcousticThreshold(0.0, 0.080, 0.350),

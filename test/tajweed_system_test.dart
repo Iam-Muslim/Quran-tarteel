@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
+import 'package:quran_tarteel/src/dictation/worker.dart';
 import 'package:quran_tarteel/src/tajweed/tajweed_engine.dart';
 
 import 'sequencer_harness.dart';
@@ -79,13 +80,13 @@ void main() {
           confidence: 0.99,
         );
 
-    test('extractTokenQalqalah computes mean over 240ms window [e+2, e+14)', () {
-      // baseFrameMs=20, lastMs=0 -> e=1, winStart=3, windowFrames=12 -> [3, 15)
-      final probs = List<double>.filled(20, 0.0);
-      for (int f = 3; f < 15; f++) {
+    test('extractTokenQalqalah finds the 240ms burst window near the spike', () {
+      // Spike at frame 0: windows of 12 frames that start in [0, 12].
+      final probs = List<double>.filled(24, 0.0);
+      for (int f = 7; f < 19; f++) {
         probs[f] = 0.6;
       }
-      final covered = List<bool>.filled(20, true);
+      final covered = List<bool>.filled(24, true);
       final complete = TajweedTakeDecoder.extractTokenQalqalah(
         tokenIndex: 0,
         tokens: [tok(1, 'ق', 0, 0)],
@@ -96,16 +97,16 @@ void main() {
       );
       expect(complete.isComplete, isTrue);
       expect(complete.hasGap, isFalse);
-      expect(complete.coveredFrames, 12);
-      expect(complete.expectedFrames, 12);
+      expect(complete.coveredFrames, 24);
+      expect(complete.expectedFrames, 24);
       expect(complete.score, closeTo(0.6, 1e-9));
 
       // Incomplete trailing window
       final incomplete = TajweedTakeDecoder.extractTokenQalqalah(
         tokenIndex: 0,
         tokens: [tok(1, 'ق', 0, 0)],
-        frameProbs: probs.sublist(0, 10),
-        frameCovered: covered.sublist(0, 10),
+        frameProbs: probs.sublist(0, 20),
+        frameCovered: covered.sublist(0, 20),
         frameMs: 20,
         baseFrameMs: 20,
       );
@@ -127,10 +128,10 @@ void main() {
       expect(gapped.hasGap, isTrue);
       expect(gapped.score, isNull);
 
-      // winStart past end
+      // Spike past the frames heard so far
       final beyond = TajweedTakeDecoder.extractTokenQalqalah(
         tokenIndex: 0,
-        tokens: [tok(1, 'ق', 0, 0)],
+        tokens: [tok(1, 'ق', 40, 40)],
         frameProbs: [0.5],
         frameCovered: [true],
         frameMs: 20,
@@ -225,6 +226,39 @@ void main() {
   });
 
   group('TajweedEngine rules & SpanDurationCalculator', () {
+    test('each speed has its own limits, and only fast accepts a two-count Aared', () {
+      for (final int id in [1, 2, 3, 4, 5, 6, 7, 9, 10]) {
+        final rule =
+            TajweedRuleFactory.instantiateFromId(id, RecitationSpeed.normal, 2);
+        final [fast, normal, slow] = [
+          for (final s in RecitationSpeed.values) rule.getThreshold(s),
+        ];
+        expect(fast.minSeconds, lessThan(normal.minSeconds));
+        expect(normal.minSeconds, lessThan(slow.minSeconds));
+        expect(fast.maxSeconds, lessThanOrEqualTo(normal.maxSeconds));
+        expect(normal.maxSeconds, lessThan(slow.maxSeconds));
+      }
+      for (final int id in [5, 7]) {
+        for (final (speed, counts, status) in [
+          (RecitationSpeed.fast, 2, TajweedDurationStatus.valid),
+          (RecitationSpeed.normal, 2, TajweedDurationStatus.underheld),
+          (RecitationSpeed.normal, 4, TajweedDurationStatus.valid),
+          (RecitationSpeed.slow, 2, TajweedDurationStatus.underheld),
+          (RecitationSpeed.slow, 4, TajweedDurationStatus.underheld),
+          (RecitationSpeed.slow, 6, TajweedDurationStatus.valid),
+        ]) {
+          final aared = TajweedRuleFactory.instantiateFromId(id, speed, 2);
+          final natural = TajweedRuleFactory.instantiateFromId(1, speed, 2);
+          final double count = natural.getThreshold(speed).targetSeconds / 2;
+          expect(
+            aared.checkDurationStatus(count * counts, speed),
+            status,
+            reason: '$id ${speed.name} $counts',
+          );
+        }
+      }
+    });
+
     test('evaluates Madd, Shaddah, Ghunnah, and PlainLetter durations by speed', () {
       const engineNormal = TajweedEngine(
         config: TajweedConfig(
@@ -275,7 +309,7 @@ void main() {
         TajweedDurationStatus.overheld,
       );
 
-      // Slow speed expects longer Madd (normal min=0.15, slow min=0.18)
+      // Slow speed expects a longer hold.
       final ghunnahSpan = PhoneticSpan(
         refStart: 0,
         refEnd: 2,
@@ -447,26 +481,148 @@ void main() {
       );
     });
 
-    test('SpanDurationCalculator returns null at live word-end pause frontier', () {
-      const maddSpan = PhoneticSpan(
-        refStart: 0,
-        refEnd: 2,
-        refText: 'aa',
-        baseChar: 'a',
-        ruleType: TajweedRuleType.maddNormal,
-        rule: MaddRule(goldenLen: 2),
+    // The model writes a letter as a 0.08 s spike; the hold is the gap up to
+    // the next letter. Every hold the table allows must measure as valid.
+    double? measure(TajweedRule rule, RecitationSpeed speed, double hold,
+            {int lastWordToken = 2, Set<int> stopsAfter = const {}}) =>
+        SpanDurationCalculator.measure(
+          span: PhoneticSpan(
+            refStart: 1,
+            refEnd: 3,
+            refText: rule.ruleType.isMadd ? 'aa' : 'نن',
+            baseChar: rule.ruleType.isMadd ? 'a' : 'ن',
+            ruleType: rule.ruleType,
+            rule: rule,
+          ),
+          prevSpan: const PhoneticSpan(
+            refStart: 0,
+            refEnd: 1,
+            refText: 'ك',
+            baseChar: 'ك',
+            ruleType: TajweedRuleType.plainLetter,
+            rule: PlainLetterRule(),
+          ),
+          touchedTokens: {1},
+          lastWordToken: lastWordToken,
+          stopsAfter: stopsAfter,
+          tokenStarts: [0, 0.08, 0.08 + hold],
+          tokenEnds: [0.08, 0.16, 0.16 + hold],
+          speed: speed,
+        );
+
+    for (final speed in RecitationSpeed.values) {
+      for (final id in [1, 2, 3, 4, 5, 6, 7, 9, 10]) {
+        final rule = TajweedRuleFactory.instantiateFromId(id, speed, 2);
+        test('measures every allowed hold: ${rule.ruleType.name}, ${speed.name}', () {
+          final limits = rule.getThreshold(speed);
+          for (int cs = (limits.minSeconds * 100).ceil() + 1;
+              cs < limits.maxSeconds * 100;
+              cs += 5) {
+            expect(
+              rule.checkDurationStatus(measure(rule, speed, cs / 100)!, speed),
+              TajweedDurationStatus.valid,
+              reason: 'held ${cs / 100} s',
+            );
+          }
+          // Too long is an error, unless the word ended there with a stop.
+          final double long = limits.maxSeconds + 0.1;
+          for (final last in [1, 2]) {
+            expect(
+              rule.checkDurationStatus(
+                measure(rule, speed, long, lastWordToken: last)!,
+                speed,
+              ),
+              TajweedDurationStatus.overheld,
+            );
+          }
+          expect(
+            measure(rule, speed, long, lastWordToken: 1, stopsAfter: {1}),
+            isNull,
+          );
+        });
+      }
+    }
+
+    test('a hold is unknown until the next letter is heard', () {
+      expect(
+        SpanDurationCalculator.measure(
+          span: const PhoneticSpan(
+            refStart: 0,
+            refEnd: 2,
+            refText: 'aa',
+            baseChar: 'a',
+            ruleType: TajweedRuleType.maddNormal,
+            rule: MaddRule(goldenLen: 2),
+          ),
+          touchedTokens: {0},
+          lastWordToken: 0,
+          tokenStarts: [0.0],
+          tokenEnds: [0.10],
+        ),
+        isNull,
       );
-      final dur = SpanDurationCalculator.measure(
-        span: maddSpan,
-        touchedTokens: {0},
-        wordRefEnd: 2,
-        tokenDurations: [0.10],
-        tokenStarts: [0.0],
-        tokenEnds: [0.10],
-        trackingTimestamps: [0.10],
-      );
-      expect(dur, isNull);
     });
+
+    // "fii" with a monfasel madd that ends the word, then the next word.
+    for (final (live, stop) in [(false, false), (true, false), (true, true)]) {
+      final when = stop
+          ? 'after a stop'
+          : live
+              ? 'next word comes later'
+              : 'both words at once';
+      for (final (hold, verdict) in [
+        (0.12, WordEvaluationVerdict.tajweedWarning),
+        (0.80, WordEvaluationVerdict.correct),
+        (
+          3.00,
+          stop
+              ? WordEvaluationVerdict.correct
+              : WordEvaluationVerdict.tajweedWarning
+        ),
+      ]) {
+        test('grades a madd that ends a word: ${hold}s, $when', () {
+          const words = ['فii', 'ءaنفuسi'];
+          final h = SequencerHarness.fromWords(
+            words,
+            isTajweed: true,
+            wordRules: const [
+              [WordTajweedRule(ruleId: 2, goldenLen: 4)],
+              [],
+            ],
+            charRuleClasses: const [0, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+            config: const TrackerConfig(
+              tajweed: TajweedConfig(checkQalqalah: false),
+            ),
+          );
+          final starts = [
+            0.0,
+            0.12,
+            for (int i = 0; i < words[1].length; i++) 0.20 + hold + i * 0.12,
+          ];
+          void feed(int n, {required bool isNewSegment, bool speech = true}) =>
+              h.feed(
+                words.join().substring(0, n),
+                isNewSegment: isNewSegment,
+                speech: speech,
+                charTokenIndices: [0, 1, 1, for (int i = 3; i < n; i++) i - 1],
+                tokenStarts: starts.sublist(0, n - 1),
+                tokenEnds: [for (final s in starts.sublist(0, n - 1)) s + 0.08],
+              );
+          if (live) {
+            // Still held: the word is not over. A stop ends it at once.
+            feed(3, isNewSegment: true);
+            expect(h.latestVerdicts[0], isNull);
+          }
+          if (stop) {
+            feed(3, isNewSegment: false, speech: false);
+            expect(h.latestVerdicts[0], WordEvaluationVerdict.correct);
+          }
+          feed(10, isNewSegment: !live);
+          expect(h.latestVerdicts[0], verdict);
+          expect(h.placements.where((p) => p.wordIndex == 0), hasLength(1));
+        });
+      }
+    }
   });
 
   group('Pending Qalqalah revision-2 lifecycle in DictationSequencer', () {
@@ -545,6 +701,62 @@ void main() {
       // Must NOT emit a second placement or move cursor!
       expect(h.placements.where((p) => p.wordIndex == 0).length, 1);
       expect(h.seq.targetWordCursor, cursorAfterChunk1);
+    });
+
+    test('each later error of a word gets a higher revision', () {
+      final h = SequencerHarness.fromWords(
+        ['يaقلaق', ...qWords.skip(1)],
+        isTajweed: true,
+        wordRules: const [[qRule, qRule], [], []],
+        charRuleClasses: [0, 0, 1, 0, 0, 2, ...qClasses.skip(5)],
+        config: qConfig,
+      );
+      final heard = 'يaقلaق${qWords[1]}';
+      const waiting = TokenNeuralAcoustics();
+      const silent =
+          TokenNeuralAcoustics(qalqalahScore: 0.20, isQalqalahComplete: true);
+      void feed(TokenNeuralAcoustics first, TokenNeuralAcoustics second) =>
+          h.feed(
+            heard,
+            isNewSegment: h.verdicts.isEmpty,
+            neuralAcoustics: [
+              for (int i = 0; i < heard.length; i++) i < 3 ? first : second,
+            ],
+          );
+      feed(waiting, waiting);
+      feed(silent, waiting);
+      feed(silent, silent);
+      feed(silent, silent);
+      final verdicts = h.verdicts.where((v) => v.wordIndex == 0);
+      expect(verdicts.map((v) => v.revision), [1, 2, 3]);
+      expect(verdicts.map((v) => v.tajweedErrors?.length), [null, 1, 2]);
+    });
+
+    test('without its threshold only the Qalqalah check is left out', () {
+      final h = SequencerHarness.fromWords(
+        [qWords[0], ...qWords],
+        isTajweed: true,
+        wordRules: const [[qRule], [qRule], [], []],
+        charRuleClasses: [...qClasses.take(5), ...qClasses],
+      );
+      // Both words with a Qalqalah are said with a wrong vowel.
+      h.feed('قuلaققuلaق${qWords[1]}${qWords[2]}', isFinal: true);
+      expect(h.latestVerdicts[0], WordEvaluationVerdict.tajweedWarning);
+      expect(h.latestVerdicts[1], WordEvaluationVerdict.tajweedWarning);
+      expect(h.latestVerdicts[2], WordEvaluationVerdict.correct);
+      expect(h.events.whereType<IsolateErrorEvent>(), hasLength(1));
+    });
+
+    test('a word whose rules are missing is reported once and passed', () {
+      final h = SequencerHarness.fromWords(
+        qWords,
+        isTajweed: true,
+        charRuleClasses: qClasses,
+      );
+      h.feed(qWords[0]);
+      h.feed(qWords.join(), isNewSegment: false, isFinal: true);
+      expect(h.seq.targetWordCursor, qWords.length);
+      expect(h.events.whereType<IsolateErrorEvent>(), hasLength(1));
     });
 
     test('does not emit revision-2 warning when score >= tau or gap occurs', () {
@@ -723,7 +935,6 @@ void main() {
         h.feed(
           track.fullPhonemes,
           isFinal: true,
-          tokenDurations: List.filled(n, 0.30),
           tokenStarts: List.generate(n, (i) => i * 0.30),
           tokenEnds: List.generate(n, (i) => (i + 1) * 0.30),
           timestamps: List.generate(n, (i) => (i + 1) * 0.30),
@@ -738,6 +949,67 @@ void main() {
         expect(h.seq.targetWordCursor, track.wordCount);
         expect(h.skippedCount, 0);
       }
+    });
+
+    test('a word waits for its own ending, and waqf ends it at once', () {
+      final track = repo.buildSurahTrack(2);
+      SequencerHarness at(int ayah, int word, {bool isTajweed = false}) =>
+          SequencerHarness.fromTrack(
+            track,
+            isTajweed: isTajweed,
+            startWord:
+                track.wordKeys.indexOf((surah: 2, ayah: ayah, word: word)),
+          );
+
+      // The last word of 2:6. Its first Noon is not its last one.
+      final h = at(6, 11);
+      final String word = h.word(h.seq.targetWordCursor);
+      h.feed(word.substring(0, word.length - 3));
+      expect(h.verdicts, isEmpty);
+      // One silent chunk is part of holding its Madd.
+      h.feed(
+        word.substring(0, word.length - 1),
+        isNewSegment: false,
+        speech: false,
+      );
+      expect(h.verdicts, isEmpty);
+      h.feed(word, isNewSegment: false);
+      expect(h.verdicts.single.cleanAsr, word);
+
+      // The same when the letter before the Madd was not heard either.
+      final held = SequencerHarness.fromTrack(
+        repo.buildSurahTrack(12),
+        startWord: repo.wordOffsetInSurah(12, 67, 27),
+        isTajweed: true,
+        config: h.seq.config,
+      );
+      const String heard = 'ءaلمuتaوaكiuu'; // of ءaلمuتaوaكiلuuن
+      held.feed(heard);
+      held.feed(heard, isNewSegment: false, speech: false);
+      expect(held.verdicts, isEmpty);
+      held.feed(heard, isNewSegment: false, speech: false);
+      expect(held.verdicts, hasLength(1));
+
+      // The same word inside 2:3, stopped on without its last vowel.
+      final waqf = at(3, 2, isTajweed: true);
+      final String full = waqf.word(waqf.seq.targetWordCursor);
+      final String stopped = full.substring(0, full.length - 1);
+      waqf.feed(stopped);
+      expect(waqf.verdicts, isEmpty);
+      waqf.feed(stopped, isNewSegment: false, speech: false);
+      expect(waqf.verdicts.single.verdict, WordEvaluationVerdict.correct);
+
+      // Without Tajweed the last vowel is not waited for.
+      final fast = at(3, 2)..feed(stopped);
+      expect(fast.verdicts.single.verdict, WordEvaluationVerdict.correct);
+    });
+
+    test('a missing Qalqalah threshold is reported and tracking goes on', () {
+      final track = repo.buildSurahTrack(112);
+      final h = SequencerHarness.fromTrack(track, isTajweed: true);
+      h.feed(track.fullPhonemes, isFinal: true);
+      expect(h.seq.targetWordCursor, track.wordCount);
+      expect(h.events.whereType<IsolateErrorEvent>(), isNotEmpty);
     });
   });
 }

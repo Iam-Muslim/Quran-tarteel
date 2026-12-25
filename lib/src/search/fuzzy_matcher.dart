@@ -1,6 +1,7 @@
 // lib/src/search/fuzzy_matcher.dart
 // Shared Bit-Parallel (Myers) & DP approximate string matching utilities.
 
+import 'dart:math';
 import 'dart:typed_data';
 
 class FuzzyMatch {
@@ -27,117 +28,87 @@ List<FuzzyMatch> findNearMatches(String query, String text, int maxDist) {
   return _dpSearch(query, text, maxDist);
 }
 
-int _refineMatchStart(
-  List<int> queryUnits,
-  List<int> textUnits,
-  int endIdx,
-  int maxDist,
-) {
-  final int n = queryUnits.length;
-  final int winLen = (endIdx < n + maxDist + 4) ? endIdx : n + maxDist + 4;
+/// Scans [count] chars of [text] from [start] by [step] and returns every
+/// `(k, dist)` where [query] ends at the `k`th scanned char within [maxDist].
+List<({int k, int dist})> _myersScan(
+  List<int> query,
+  List<int> text,
+  int maxDist, {
+  required int start,
+  required int step,
+  required int count,
+}) {
+  final int n = query.length;
   final Uint64List charMask = Uint64List(2048);
   for (int i = 0; i < n; i++) {
-    final int c = queryUnits[n - 1 - i];
-    if (c < 2048) {
-      charMask[c] |= (1 << i);
-    }
+    if (query[i] < 2048) charMask[query[i]] |= (1 << i);
   }
 
   final int fullMask = (1 << n) - 1;
   final int topMask = 1 << (n - 1);
   int vp = fullMask;
   int vn = 0;
-  int currDist = n;
-  int bestDist = 999;
-  int bestLen = n;
+  int dist = n;
+  final List<({int k, int dist})> found = [];
 
-  for (int k = 0; k < winLen; k++) {
-    final int code = textUnits[endIdx - 1 - k];
+  for (int k = 0; k < count; k++) {
+    final int code = text[start + k * step];
     final int pm = code < 2048 ? charMask[code] : 0;
     final int x = pm | vn;
     final int d0 = (((pm & vp) + vp) ^ vp) | x;
     final int hn = vp & d0;
     int hp = vn | (~(vp | d0) & fullMask);
 
-    if ((hp & topMask) != 0) currDist++;
-    if ((hn & topMask) != 0) currDist--;
+    if ((hp & topMask) != 0) dist++;
+    if ((hn & topMask) != 0) dist--;
 
     hp = (hp << 1) & fullMask;
     final int hnShifted = (hn << 1) & fullMask;
     vp = (hnShifted | (~(d0 | hp) & fullMask)) & fullMask;
     vn = hp & d0;
 
-    if (currDist <= maxDist && currDist <= bestDist) {
-      bestDist = currDist;
-      bestLen = k + 1;
-    }
+    if (dist <= maxDist) found.add((k: k, dist: dist));
   }
-
-  return endIdx - bestLen;
+  return found;
 }
 
 List<FuzzyMatch> _bitParallelSearch(String query, String text, int maxDist) {
   final int n = query.length;
-  final int m = text.length;
-  if (n == 0 || m == 0) return const [];
-
   final List<int> queryUnits = query.codeUnits;
+  final List<int> reversedQuery = queryUnits.reversed.toList();
   final List<int> textUnits = text.codeUnits;
 
-  final Uint64List charMask = Uint64List(2048);
-  for (int i = 0; i < n; i++) {
-    final int code = queryUnits[i];
-    if (code < 2048) {
-      charMask[code] |= (1 << i);
-    }
-  }
+  final ends = _myersScan(
+    queryUnits,
+    textUnits,
+    maxDist,
+    start: 0,
+    step: 1,
+    count: textUnits.length,
+  );
+  final filtered = _filterOverlapping([
+    for (final e in ends)
+      FuzzyMatch(start: max(0, e.k + 1 - n), end: e.k + 1, dist: e.dist),
+  ]);
 
-  final int fullMask = (1 << n) - 1;
-  final int topMask = 1 << (n - 1);
-
-  int vp = fullMask;
-  int vn = 0;
-  int currDist = n;
-  final List<FuzzyMatch> rawMatches = [];
-
-  for (int j = 0; j < m; j++) {
-    final int code = textUnits[j];
-    final int pm = code < 2048 ? charMask[code] : 0;
-
-    final int x = pm | vn;
-    final int d0 = (((pm & vp) + vp) ^ vp) | x;
-
-    final int hn = vp & d0;
-    int hp = vn | (~(vp | d0) & fullMask);
-
-    if ((hp & topMask) != 0) currDist++;
-    if ((hn & topMask) != 0) currDist--;
-
-    hp = (hp << 1) & fullMask;
-    final int hnShifted = (hn << 1) & fullMask;
-    vp = (hnShifted | (~(d0 | hp) & fullMask)) & fullMask;
-    vn = hp & d0;
-
-    if (currDist <= maxDist) {
-      final int matchEnd = j + 1;
-      rawMatches.add(
-        FuzzyMatch(
-          start: matchEnd - n > 0 ? matchEnd - n : 0,
-          end: matchEnd,
-          dist: currDist,
-        ),
-      );
-    }
-  }
-
-  final List<FuzzyMatch> filtered = _filterOverlapping(rawMatches);
-  if (filtered.isEmpty) return const [];
-
-  return filtered.map((m) {
-    final int exactStart =
-        _refineMatchStart(queryUnits, textUnits, m.end, m.dist);
-    return FuzzyMatch(start: exactStart, end: m.end, dist: m.dist);
-  }).toList();
+  // Scan back from each end for the exact start: the longest closest match.
+  return [
+    for (final m in filtered)
+      FuzzyMatch(
+        start: m.end -
+            1 -
+            _myersScan(
+              reversedQuery,
+              textUnits,
+              m.dist,
+              start: m.end - 1,
+              step: -1,
+              count: min(m.end, n + m.dist + 4),
+            ).reduce((a, b) => b.dist <= a.dist ? b : a).k,
+        end: m.end,
+        dist: m.dist,
+      ),
+  ];
 }
 
 List<FuzzyMatch> _dpSearch(String query, String text, int maxDist) {
@@ -157,6 +128,8 @@ List<FuzzyMatch> _dpSearch(String query, String text, int maxDist) {
 
   final List<int> queryUnits = query.codeUnits;
   final List<int> textUnits = text.codeUnits;
+  // Rows below [last] are already past [maxDist] and cannot come back.
+  int last = min(n, maxDist + 1);
 
   for (int j = 1; j <= m; j++) {
     currDist[0] = 0;
@@ -164,7 +137,7 @@ List<FuzzyMatch> _dpSearch(String query, String text, int maxDist) {
 
     final int textChar = textUnits[j - 1];
 
-    for (int i = 1; i <= n; i++) {
+    for (int i = 1; i <= last; i++) {
       final int cost = queryUnits[i - 1] == textChar ? 0 : 1;
 
       final int replaceDist = prevDist[i - 1] + cost;
@@ -194,7 +167,12 @@ List<FuzzyMatch> _dpSearch(String query, String text, int maxDist) {
       currStart[i] = bestStart;
     }
 
-    if (currDist[n] <= maxDist) {
+    while (currDist[last] > maxDist) {
+      last--;
+    }
+    if (last < n) {
+      currDist[++last] = maxDist + 1;
+    } else {
       matches.add(
         FuzzyMatch(
           start: currStart[n],

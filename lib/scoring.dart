@@ -357,6 +357,12 @@ class QuranScorer {
         wordRules: track.wordRules,
         charRuleClasses: track.charRuleClasses,
         wordForms: track.wordForms,
+        stopWords: {
+          for (int i = 0; i < track.wordCount; i++)
+            if (i + 1 == track.wordCount ||
+                track.wordKeys[i + 1].ayah != track.wordKeys[i].ayah)
+              i,
+        },
       ),
     );
   }
@@ -444,7 +450,6 @@ class QuranScorer {
     final List<double> timestamps = [];
     final List<TokenNeuralAcoustics> acoustics = [];
     final List<int>? tokenIndices = needTimingArrays ? [] : null;
-    final List<double>? sendTokenDurations = needTimingArrays ? [] : null;
     final List<double>? sendTokenStarts = needTimingArrays ? [] : null;
     final List<double>? sendTokenEnds = needTimingArrays ? [] : null;
 
@@ -466,12 +471,10 @@ class QuranScorer {
       }
 
       if (needTimingArrays) {
-        final double rawDur =
-            i < result.durations.length ? result.durations[i] : 0.0;
-        final double dur = rawDur > 0.0 ? rawDur : 0.0;
-        sendTokenStarts!.add(max(0.0, endTs - rawDur));
+        final double dur =
+            i < result.durations.length ? max(0.0, result.durations[i]) : 0.0;
+        sendTokenStarts!.add(max(0.0, endTs - dur));
         sendTokenEnds!.add(endTs);
-        sendTokenDurations!.add(dur);
       }
       filteredTokIdx++;
     }
@@ -506,7 +509,6 @@ class QuranScorer {
         isFinal: result.isFinal,
         neuralAcoustics: sendAcoustics,
         charTokenIndices: sendTokenIndices,
-        tokenDurations: sendTokenDurations,
         tokenStarts: sendTokenStarts,
         tokenEnds: sendTokenEnds,
         speech: result.speech,

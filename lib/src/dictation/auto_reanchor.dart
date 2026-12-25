@@ -41,6 +41,7 @@ class AutoReanchorFinder {
     required List<int> wordBoundaries,
     required int wordCount,
     required int targetWordCursor,
+    required int minWordIndex,
     required TrackerConfig config,
   }) {
     final reanchor = config.reanchor;
@@ -51,8 +52,12 @@ class AutoReanchorFinder {
     if (qLen < minRequiredLen) return null;
 
     final int maxDist = (qLen * reanchor.maxDistRatio).toInt();
-    final List<FuzzyMatch> matches =
-        findNearMatches(queryText, fullPhonemes, maxDist);
+    // Rivals just past [maxDist] still make the best match ambiguous.
+    final List<FuzzyMatch> matches = findNearMatches(
+      queryText,
+      fullPhonemes,
+      maxDist + reanchor.ambiguityDistGap,
+    );
     if (matches.isEmpty) return null;
 
     final List<({int wordIndex, int dist})> candidateWords = [
@@ -80,9 +85,9 @@ class AutoReanchorFinder {
           .compareTo((b.wordIndex - targetWordCursor).abs());
     });
     final best = candidateWords[0];
-    if (reanchor.allowBackward
-        ? best.wordIndex == targetWordCursor
-        : best.wordIndex <= targetWordCursor) {
+    if (best.dist > maxDist ||
+        best.wordIndex == targetWordCursor ||
+        !reanchor.allowBackward && best.wordIndex < minWordIndex) {
       return null;
     }
 
@@ -102,15 +107,16 @@ class AutoReanchorFinder {
   }
 
   /// Attempts to locate an unambiguous match for [rawQuery] within the track
-  /// (excluding [targetWordCursor]; strictly after it when
-  /// [ReanchorPolicy.allowBackward] is `false`), returning `null` if no unique
-  /// match meets thresholds.
+  /// (excluding [targetWordCursor]; not before [minWordIndex], by default the
+  /// cursor, when [ReanchorPolicy.allowBackward] is `false`), returning `null`
+  /// if no unique match meets thresholds.
   static ReanchorCandidate? findReanchor({
     required String rawQuery,
     required String fullPhonemes,
     required List<int> wordBoundaries,
     required int wordCount,
     required int targetWordCursor,
+    int? minWordIndex,
     required TrackerConfig config,
   }) {
     final reanchor = config.reanchor;
@@ -121,6 +127,7 @@ class AutoReanchorFinder {
           wordBoundaries: wordBoundaries,
           wordCount: wordCount,
           targetWordCursor: targetWordCursor,
+          minWordIndex: minWordIndex ?? targetWordCursor,
           config: config,
         );
 

@@ -371,8 +371,10 @@ class _QuranRecitationScreenState extends State<QuranRecitationScreen> {
     }
   }
 
-  void _switchSurah(int surah) {
-    if (_isRecording) _stopRecording();
+  Future<void> _switchSurah(int surah) async {
+    // The last words of a take belong to the surah it was recorded in.
+    if (_isRecording) await _stopRecording();
+    if (!mounted) return;
     setState(() {
       _currentSurah = surah;
       _activeAyah = 1;

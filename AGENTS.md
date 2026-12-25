@@ -19,8 +19,8 @@
 - **Separate speed vs strictness:** `RecitationSpeed` (`fast`, `normal`, `slow`) affects only Tajweed duration thresholds, not word matching.
 - **Events:** `WordPlacementEvent` moves cursor (`keyOf(wordIndex, trackId: event.trackId)`, 1-based `QuranWordKey`); `WordVerdictEvent` carries grading state (`correct`, `tajweedWarning`, `skipped`).
 - **Red words:** Every `WordEvaluationVerdict.skipped` event sets `isStructuralSkip: true`, `skipReason` (`SkipReason.skipped` when `asrSkipped` is empty, `SkipReason.mismatch` otherwise), raw tj3 `cleanAsr`, `expectedPhonemes`, and `tajweedErrors: null`. On multi-word skips, only the first skipped word gets the non-empty `cleanAsr` slice.
-- **Qalqalah:** Pass `qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model)` when `checkQalqalah: true`; `null` throws `QuranTarteelErrorCode.missingCalibrationThreshold`.
-- **Local lookback:** `MatchingPolicy.maxLookbackWords` defaults to `8` (`lookbackTargetVerdicts: {skipped, tajweedWarning}`); docs recommend `0` for predictable forward-only tracking (pair with `ReanchorPolicy(allowBackward: false)` if `enableAutoReanchor: true`).
+- **Qalqalah:** Pass `qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model)` when `checkQalqalah: true`; with `null`, `QuranTarteelErrorCode.missingCalibrationThreshold` reaches `onEvent` and only the Qalqalah check is left out.
+- **Local lookback:** `MatchingPolicy.maxLookbackWords` defaults to `8` (`lookbackTargetVerdicts: {skipped, tajweedWarning}`); docs recommend `0` for predictable forward-only tracking (pair with `ReanchorPolicy(allowBackward: false)` if `enableAutoReanchor: true`). With `0`, a wrong auto-reanchor jump is not undone either.
 - **Buffer discipline:** Never call `scorer.resetBuffer()` on silence, breathing pauses, or natural ayah/page transitions. Reset only on start/stop, manual jump, or voice-discovery handoff.
 
 ## Boundaries

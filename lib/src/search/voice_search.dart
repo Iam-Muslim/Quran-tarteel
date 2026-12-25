@@ -271,6 +271,11 @@ class VoiceSearchController {
         }
         final search = PhoneticSearch();
         await search.load(repository);
+        if (_resultsController.isClosed) {
+          // Disposed while loading.
+          search.dispose();
+          return;
+        }
         final mask = search.coreCodeMask!;
         _normalizedPrefixes = [
           for (final p in ignorePrefixes)

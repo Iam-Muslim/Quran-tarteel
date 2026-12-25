@@ -43,6 +43,11 @@ final scorer = QuranScorer(
   config: TrackerConfig.general(
     speed: RecitationSpeed.normal,
     policy: const MatchingPolicy(maxLookbackWords: 0), // recommended: forward-only
+    // Find the reader again further on after a slip. Leave these three out to
+    // wait at the slip instead (Hifz).
+    enableAutoReanchor: true,
+    reanchorStallThreshold: 30,
+    reanchor: const ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15),
     tajweed: TajweedConfig(
       qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
     ),

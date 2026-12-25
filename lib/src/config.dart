@@ -194,39 +194,14 @@ class MatchingPolicy {
   /// - `strict`: professional/slow recitation or strict word grading (exact
   ///   consonants and vowels).
   /// - `general`: normal everyday recitation (balanced edits).
-  factory MatchingPolicy.fromStrictness(
-    MatchingStrictness strictness,
-  ) {
-    const double l2s = 0.70;
-    const double vEdit = 1.35;
-    const double vSub = 0.65;
-    const double cEdit = 2.25;
-
-    return switch (strictness) {
-      MatchingStrictness.strict => const MatchingPolicy(
-          maxConsonantEdits: 0,
-          maxVowelEdits: 0,
-          maxLookaheadWords: 3,
-          maxLookbackWords: 8,
-          vowelEditCost: vEdit,
-          vowelSubCost: vSub,
-          longToShortCost: l2s,
-          consonantEditCost: cEdit,
-          maxTotalCost: 0.0,
-        ),
-      MatchingStrictness.general => const MatchingPolicy(
-          maxConsonantEdits: 3,
-          maxVowelEdits: 2,
-          maxLookaheadWords: 3,
-          maxLookbackWords: 8,
-          vowelEditCost: vEdit,
-          vowelSubCost: vSub,
-          longToShortCost: l2s,
-          consonantEditCost: cEdit,
-          maxTotalCost: 6.5,
-        ),
-    };
-  }
+  factory MatchingPolicy.fromStrictness(MatchingStrictness strictness) =>
+      strictness == MatchingStrictness.strict
+          ? const MatchingPolicy(
+              maxConsonantEdits: 0,
+              maxVowelEdits: 0,
+              maxTotalCost: 0.0,
+            )
+          : const MatchingPolicy();
 
   @override
   bool operator ==(Object other) =>
@@ -335,10 +310,8 @@ class TrackerConfig {
     this.enableDebugLogs = false,
   }) : _policy = policy;
 
-  MatchingPolicy get policy {
-    if (_policy != null) return _policy;
-    return MatchingPolicy.fromStrictness(matchingStrictness);
-  }
+  MatchingPolicy get policy =>
+      _policy ?? MatchingPolicy.fromStrictness(matchingStrictness);
 
   /// Default balanced preset for **normal, everyday recitation**.
   factory TrackerConfig.general({

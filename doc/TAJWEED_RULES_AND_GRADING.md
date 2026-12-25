@@ -30,16 +30,18 @@ Each `TajweedRule` evaluates measured duration in seconds against `AcousticThres
 
 | Rule | `fast` (`min` / `target` / `max` s) | `normal` (`min` / `target` / `max` s) | `slow` (`min` / `target` / `max` s) |
 | :--- | :--- | :--- | :--- |
-| `maddNormal` (1) | `0.075 / 0.240 / 0.600` | `0.150 / 0.300 / 0.700` | `0.180 / 0.360 / 0.850` |
-| `maddMonfasel` (2) | `0.180 / 0.240 / 0.800` | `0.450 / 0.600 / 1.400` | `0.650 / 0.900 / 1.800` |
-| `maddMottasel` (3) | `0.350 / 0.480 / 1.200` | `0.450 / 0.600 / 1.500` | `0.650 / 0.900 / 1.800` |
-| `maddMottaselPause` (4) | `0.350 / 0.480 / 1.800` | `0.450 / 0.600 / 2.000` | `0.800 / 1.080 / 2.500` |
-| `maddAared` (5), `maddLeen` (7) | `0.120 / 0.240 / 1.800` | `0.300 / 0.600 / 2.200` | `0.500 / 1.080 / 2.500` |
+| `maddNormal` (1) | `0.110 / 0.240 / 0.800` | `0.180 / 0.300 / 0.850` | `0.220 / 0.360 / 1.000` |
+| `maddMonfasel` (2) | `0.110 / 0.240 / 1.800` | `0.450 / 0.600 / 2.000` | `0.650 / 0.900 / 2.500` |
+| `maddMottasel` (3) | `0.350 / 0.480 / 2.200` | `0.450 / 0.600 / 2.500` | `0.650 / 0.900 / 2.800` |
+| `maddMottaselPause` (4) | `0.350 / 0.480 / 2.200` | `0.450 / 0.600 / 2.500` | `0.800 / 1.080 / 3.000` |
+| `maddAared` (5), `maddLeen` (7) | `0.110 / 0.240 / 1.800` | `0.450 / 0.600 / 2.200` | `0.800 / 1.080 / 2.500` |
 | `maddLazem` (6) | `0.540 / 0.720 / 4.000` | `0.680 / 0.900 / 4.000` | `0.850 / 1.080 / 4.500` |
-| `ghunnah` (10) | `0.180 / 0.240 / 0.850` | `0.225 / 0.300 / 0.850` | `0.270 / 0.360 / 1.600` |
-| `shaddah` (9) | `0.140 / 0.200 / 0.650` | `0.160 / 0.220 / 0.850` | `0.190 / 0.260 / 1.000` |
+| `ghunnah` (10) | `0.260 / 0.360 / 1.100` | `0.300 / 0.450 / 1.300` | `0.380 / 0.600 / 1.700` |
+| `shaddah` (9) | `0.140 / 0.200 / 0.650` | `0.180 / 0.280 / 0.850` | `0.220 / 0.360 / 1.000` |
 | `plainLetter` (11) | `0.000 / 0.080 / 0.350` | `0.000 / 0.120 / 0.450` | `0.000 / 0.160 / 0.600` |
 | `qalqalah` (8) duration table | `0.040 / 0.120 / 0.350` *(all speeds)* | — | — |
+
+The limits of each speed were set from real reciters of that speed run through the model: 4 fast imams, 8 of normal speed, and 3 slow ones (Al-Husary, Al-Minshawi, Mohammed Ayyub). Aared and leen are held 2 counts in `fast`, 4 in `normal` and 6 in `slow`, so two counts pass in `fast` only. The longest holds of `normal` sit just above nearly all of Al-Husary's.
 
 Status outcome:
 - `measuredSeconds < minSeconds` -> `TajweedDurationStatus.underheld`
@@ -53,31 +55,34 @@ Status outcome:
 ### Active Model Heads
 `TajweedTakeDecoder` strictly uses 3 model outputs (`TajweedTakeDecoder.activeHeads`):
 1. **`log_probs`**: Decoded CTC tokens, `firstMs`/`lastMs` timings, and `topK` alternative character probabilities (`altProbs`) used for acoustic confusion tolerance.
-2. **`attr_qalqalah`**: 3-class frame probabilities; `extractTokenQalqalah` averages `at(f, 1) + at(f, 2)` across a fixed `240 ms` window (`max(1, 240 ~/ frameMs)` frames, i.e. 12 frames at 20 ms/frame) starting at `((token.lastMs + baseFrameMs) ~/ frameMs) + 2`. If the window is incomplete or has any uncovered frame gap, it returns `score: null` and `isComplete: false`.
+2. **`attr_qalqalah`**: 3-class frame probabilities; `extractTokenQalqalah` averages `at(f, 1) + at(f, 2)` over the loudest `240 ms` window (12 frames at 20 ms/frame) that starts from `0` to `240 ms` after the token's spike. The burst follows the spike at no fixed distance, so a fixed window often misses it. If the frames are incomplete or have a gap, it returns `score: null` and `isComplete: false`.
 3. **`conf`**: Requested in `activeHeads` / `wordOnlyHeads` by the SDK, not stored on `TokenNeuralAcoustics` and not used in `TajweedEngine` grading or `QuranDictationMatcher` gating.
 
-### Bidirectional CTC Blank Attribution (`SpanDurationCalculator`)
-CTC collapses held sounds into brief emission spikes surrounded by `<blk>` frames (`>= 0.040 s` gaps):
-- **Madd (`1..7`):** `baseDuration + _shareGap(rawAfter)`, with `maxGap = 2.50 s` for `ruleId` in `{4, 5, 6, 7}` and `1.25 s` otherwise.
-- **Shaddah (`9`) & Ghunnah (`10`):** Captures both preceding closure/transition (`_closureGap`, `< 1.25 s`) and trailing prolongation (`_continuationGap`, `< 1.25 s`):
-  `baseDuration + min(1.25, beforeShare + afterShare)`.
-- **Adjacent held spans:** Shared gaps are split proportionally to each span's `targetSeconds` via `_shareGap`.
-- **Word-end Waqf pause & live frontier (`nullOnPause: true`):** If a word-ending held span is followed by a gap `>= maxGap` (silence/pause after word), or has no following token and `< 0.040 s` elapsed since token end at a live frontier, duration returns `null` rather than failing the user.
-- **Multi-char CTC tokens (`aa`, `ii`, `uu`):** Both characters share the same `charTokenIndices` entry, so `touchedTokens` (`Set<int>`) counts each token's duration once.
+### Measuring a Hold (`SpanDurationCalculator`)
+CTC writes a held sound as a brief spike surrounded by `<blk>` frames, so the length is the spike plus the gaps that belong to it:
+- **Long vowels:** the spike opens the hold, so the gap after it counts.
+- **Held consonants (Shaddah, Ghunnah, Leen):** the spike sits inside the hold, so the gaps on both sides count.
+- **Adjacent held sounds:** `_shareGap` splits the gap between them by `targetSeconds`; what is left over once the second has its own belongs to the first.
+- **Plain letters:** a vowel owns the gap after it unless a vowelless letter follows, whose own sound fills that gap.
+- **Unknown holds (`null`, not graded):** no letter was heard after the sound yet, or none before a held consonant that opens the take, or the sound ends its word, lasts past its rule's maximum, and is followed by a silent chunk (`speech: false`) or by the end of the ayah, where the reciter may have stopped.
+- **Multi-char CTC tokens (`aa`, `ii`, `uu`):** Both characters share the same `charTokenIndices` entry, so `touchedTokens` (`Set<int>`) counts each token once.
 
 ### Direct Word Commit & Per-Span Grading (`DictationSequencer` + `TajweedEngine`)
-`DictationSequencer` commits matched words directly once `QuranDictationMatcher` / `VariantWordMatcher` accepts `cursor`, then calls `TajweedEngine.evaluateWord(...)` only when `isTajweed && config.tajweed.isAnyCheckEnabled`:
+`DictationSequencer` commits matched words directly once `QuranDictationMatcher` / `VariantWordMatcher` accepts `cursor` (a word that ends with a Monfasel waits for the next letter or a silent chunk, which end its Madd), then calls `TajweedEngine.evaluateWord(...)` only when `isTajweed && config.tajweed.isAnyCheckEnabled`:
 1. **Letter presence / swap (early return per span only):** Missing sounds emit `tajweed/delete` (when the span's rule is enabled) or `normal/delete`. Swapped/extra/missing consonants emit `normal/replace`, `delete`, or `insert` and return immediately for **that span only** (skipping duration/Qalqalah/tashkeel on that letter while remaining spans in the word are still graded). Consecutive CTC consonant repeats (`تت`) collapse via `_uniqueConsonants`, while vowel-separated repeats (`تaت`) stay distinct.
 2. **Duration check:** Evaluates Madd (`1..7`), Ghunnah (`10`), Shaddah (`9`), and plain letters (`11`) when `spanDuration != null`.
 3. **Qalqalah burst check:** Independent of duration for active non-Madd Qalqalah spans (`8`, and combined Shaddah+Qalqalah).
 4. **Tashkeel check:** Compares extracted vowels, ignoring pure terminal vowel drops at `wordRefEnd` and length-only differences on Madd spans (`sameMaddVowelOnly`, e.g. `aa` -> `a`, which are handled by step 2).
 
-### Qalqalah Burst Grading & Pending `revision: 2`
+### Undecided Checks & `revision`
+A held sound that ends a word is known once the next letter is heard, and a Qalqalah burst once its frames are complete. Such a word is committed at once with what is known; `DictationSequencer` grades it again on every sync and emits another `WordVerdictEvent` with `revision: 2` (`tajweedWarning`) if an error shows up, and with `3` or more for each later one. Lookback and a new segment drop the waiting word; buffer trimming keeps it.
+
+### Qalqalah Burst Grading
 When `TajweedConfig.checkQalqalah` is `true` and a span has `isQalqalah`:
-- `TajweedConfig.qalqalahTau` is **required** — if `null`, `TajweedEngine` throws `QuranTarteelException(QuranTarteelErrorCode.missingCalibrationThreshold)`.
+- `TajweedConfig.qalqalahTau` is **required** — if `null`, the first word with a Qalqalah puts `QuranTarteelException(QuranTarteelErrorCode.missingCalibrationThreshold)` on `onEvent` as an error, and every other check goes on without the Qalqalah one.
 - Retrieve it from the loaded SDK model via `TajweedTakeDecoder.resolveValidatedQalqalahTau(model)`.
-- If the Qalqalah window is incomplete (`!isQalqalahComplete`) without a frame gap, `TajweedEngine` abstains on commit and records a `PendingQalqalahSite`; `DictationSequencer` re-checks it as subsequent chunks arrive and emits a `WordVerdictEvent` with `revision: 2` (`tajweedWarning`) if `qalqalahScore < qalqalahTau`. (On a frame gap or buffer trim/lookback invalidation, the pending site is dropped.)
-- Emits a `ReciterError` (`errorType: ErrorCategory.tajweed`, `expectedRule: QalqalahRule`) if `spanAcoustics.qalqalahScore < effectiveTau`.
+- Emits a `ReciterError` (`errorType: ErrorCategory.tajweed`, `expectedRule: QalqalahRule`) if `qalqalahScore < qalqalahTau`.
+- **Model limit:** when the reciter stops on the letter, the model scores a burst even if the echo is silenced, so a missing Qalqalah is reliably caught only inside a phrase.
 
 ---
 
@@ -94,7 +99,7 @@ All checks default to `true`; call `scorer.setTajweedMode(false)` or set all 7 f
 | `checkQalqalah` | `true` | Neural burst grading via `attr_qalqalah` vs `qalqalahTau` on rule `8`. |
 | `checkLetterSwap` | `true` | Consonant deletion/replacement errors (`ErrorCategory.normal`) within matched words. |
 | `checkPlainLetters` | `true` | Duration overhold/underhold on non-tajweed `plainLetter` (`11`) spans. |
-| `qalqalahTau` | `null` | Required calibrated `attr_qalqalah` threshold from `model.calibration`; throws `missingCalibrationThreshold` if `null` when an active Qalqalah span is graded. |
+| `qalqalahTau` | `null` | Required calibrated `attr_qalqalah` threshold from `model.calibration`; reports `missingCalibrationThreshold` if `null` when an active Qalqalah span is graded. |
 
 ---
 

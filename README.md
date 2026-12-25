@@ -37,7 +37,7 @@
 [01:45:50.100][Seq] ↻ Reanchor 12->45 dist=1 off=3
 ```
 
-- **Real-Time Tajweed Grading (`TajweedEngine` & `TajweedConfig`):** Deterministic on-device checks from bundled `assets/words_phonemes.json` for **Madd** (`1..7`, duration by `RecitationSpeed`), **Qalqalah** (`8`, neural burst scoring via `attr_qalqalah` + `revision: 2`), **Shaddah** (`9`), **Ghunnah** (`10`), **Plain Letters** (`11`), **Tashkeel** (short vowel errors), and **Letter Swaps** — emitted as prioritized `ReciterError` diagnostics.
+- **Real-Time Tajweed Grading (`TajweedEngine` & `TajweedConfig`):** Deterministic on-device checks from bundled `assets/words_phonemes.json` for **Madd** (`1..7`, duration by `RecitationSpeed`), **Qalqalah** (`8`, neural burst scoring via `attr_qalqalah`, late errors with a higher `revision`), **Shaddah** (`9`), **Ghunnah** (`10`), **Plain Letters** (`11`), **Tashkeel** (short vowel errors), and **Letter Swaps** — emitted as prioritized `ReciterError` diagnostics.
 - **Word Matching & Hifz Checking (`QuranScorer`):** Background-worker DP alignment (`Isolate` on IO, in-process on Web) with pronunciation variants, contiguous `QuranTrack` / `setTargetRange`, two explicit presets (`strict` for zero-tolerance Hifz/exact grading with stopped-waqf support; `general` for fluent recitation & Tajweed mode), forward lookahead, and optional local lookback (`maxLookbackWords: 0` recommended).
 - **Mistake & Skip Diagnostics (`SkipReason`):** Every `WordEvaluationVerdict.skipped` (red) event reports `SkipReason.skipped` or `SkipReason.mismatch` with raw tj3 `cleanAsr` phonemes so apps can show accurate feedback without inventing wrong Arabic words.
 - **Auto-Reanchor (`AutoReanchorFinder`):** Active-track stall recovery with Mutashabihat ambiguity guarding (`enableAutoReanchor`).
@@ -90,7 +90,13 @@ final scorer = QuranScorer(
   isTajweed: true,
   config: TrackerConfig.general(
     speed: RecitationSpeed.normal,
-    policy: const MatchingPolicy(maxLookbackWords: 0), // recommended: forward-only
+    // Recommended: forward-only. Leave it out to let a wrong jump be undone.
+    policy: const MatchingPolicy(maxLookbackWords: 0),
+    // Find the reader again further on after a slip. Leave these three out to
+    // wait at the slip instead (Hifz).
+    enableAutoReanchor: true,
+    reanchorStallThreshold: 30,
+    reanchor: const ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15),
     tajweed: TajweedConfig(
       qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
     ),

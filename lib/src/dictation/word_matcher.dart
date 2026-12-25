@@ -71,7 +71,6 @@ class QuranDictationMatcher {
     required int refStart,
     required int refEnd,
     int asrOffset = 0,
-    int? asrEnd,
     TrackerConfig config = const TrackerConfig(),
     bool isTajweed = false,
     bool strictSkip = false,
@@ -81,8 +80,7 @@ class QuranDictationMatcher {
   }) {
     lastRejectReason = null;
 
-    final int effectiveAsrEnd = min(asrEnd ?? asrText.length, asrText.length);
-    final int m = effectiveAsrEnd - asrOffset;
+    final int m = asrText.length - asrOffset;
     final int n = min(refEnd, fullPhonemes.length) - refStart;
     if (m <= 0 || n <= 0) {
       lastRejectReason = 'emptyInput';
@@ -164,7 +162,6 @@ class QuranDictationMatcher {
           refCons: refCons,
           asrText: asrText,
           asrOffset: asrOffset,
-          effectiveAsrEnd: effectiveAsrEnd,
           asrTimestamps: asrTimestamps,
           asrAcoustics: asrAcoustics,
           fullPhonemes: fullPhonemes,
@@ -400,7 +397,6 @@ class QuranDictationMatcher {
     required int refCons,
     required String asrText,
     required int asrOffset,
-    required int effectiveAsrEnd,
     required List<double> asrTimestamps,
     required List<TokenNeuralAcoustics>? asrAcoustics,
     required String fullPhonemes,
@@ -423,6 +419,7 @@ class QuranDictationMatcher {
     bool hasInvalidSub = false;
     bool seenMatchedCons = false;
     bool hasDeletedTrailing = false;
+    bool insideMadd = false;
 
     while (cj > 0) {
       final int gRef = refStart + cj - 1;
@@ -479,6 +476,15 @@ class QuranDictationMatcher {
       } else if (op == _btDel) {
         if (!seenMatchedCons) {
           hasDeletedTrailing = true;
+          // Kept once the Madd itself was heard (ci < endI).
+          insideMadd = insideMadd && ci < endI ||
+              !isVowel &&
+                  cj > 2 &&
+                  PhoneticSymbols.isVowelChar(
+                    fullPhonemes.codeUnitAt(gRef - 1),
+                  ) &&
+                  fullPhonemes.codeUnitAt(gRef - 1) ==
+                      fullPhonemes.codeUnitAt(gRef - 2);
         }
         if (!isVowel) {
           consEdits++;
@@ -522,7 +528,7 @@ class QuranDictationMatcher {
     final bool isExact =
         policy.maxConsonantEdits == 0 && policy.maxVowelEdits == 0;
     if (isExact &&
-        asrOffset + endI < effectiveAsrEnd &&
+        asrOffset + endI < asrText.length &&
         PhoneticSymbols.isVowelChar(asrText.codeUnitAt(asrOffset + endI))) {
       return reject('trailingVowel');
     }
@@ -537,9 +543,24 @@ class QuranDictationMatcher {
       final bool consumedAllAsr = !PhoneticSymbols.hasConsonant(
         asrText,
         asrOffset + endI,
-        effectiveAsrEnd,
       );
-      if (consumedAllAsr && !isFinal && hasDeletedTrailing && speech) {
+      // The ending is still to come: its letters are missing, or a repeated
+      // letter was taken for the last one. Waqf (no speech) ends the word at
+      // once, except in the middle of a Madd. Without Tajweed, the next word is
+      // accepted as soon as all its consonants are heard.
+      final bool needsEnding =
+          keepTrace || strictSkip || consEdits > 0 || skippedConsCount > 0;
+      if (consumedAllAsr &&
+          !isFinal &&
+          needsEnding &&
+          (hasDeletedTrailing
+              ? speech || insideMadd
+              : speech &&
+                  cost > 0 &&
+                  fullPhonemes.startsWith(
+                    asrText.substring(asrOffset + matchStart),
+                    refStart,
+                  ))) {
         return reject('waitingTrailingPhoneme');
       }
 
@@ -551,6 +572,13 @@ class QuranDictationMatcher {
           return reject('consEdits($consEdits>0)');
         }
       } else {
+        // Far ahead, a word of one or two consonants is found by chance: there
+        // it has to be exact.
+        if (refCons <= 2 &&
+            skippedConsCount > 3 &&
+            consEdits + vowelEdits > 0) {
+          return reject('shortWordFarAhead');
+        }
         final int maxConsEdits = min(policy.maxConsonantEdits, refCons ~/ 4);
         final int hardConsEdits = consEdits - rescuedCons;
         if (hardConsEdits > maxConsEdits) {
@@ -618,7 +646,6 @@ class VariantWordMatcher {
     required int refStart,
     required int refEnd,
     int asrOffset = 0,
-    int? asrEnd,
     bool strictSkip = false,
     bool isFinal = false,
     bool speech = false,
@@ -628,35 +655,26 @@ class VariantWordMatcher {
             ? wordForms[wordIndex]
             : const <ComposedWord>[];
 
-    final WordMatchResult? primary = matcher.matchWord(
-      asrText: asrText,
-      asrTimestamps: asrTimestamps,
-      asrOffset: asrOffset,
-      asrEnd: asrEnd,
-      fullPhonemes: fullPhonemes,
-      refStart: refStart,
-      refEnd: refEnd,
-      config: config,
-      isTajweed: isTajweed,
-      asrAcoustics: asrAcoustics,
-      strictSkip: strictSkip,
-      isFinal: isFinal,
-      speech: speech,
-    );
+    WordMatchResult? match(String phonemes, int start, int end) =>
+        matcher.matchWord(
+          asrText: asrText,
+          asrTimestamps: asrTimestamps,
+          asrOffset: asrOffset,
+          fullPhonemes: phonemes,
+          refStart: start,
+          refEnd: end,
+          config: config,
+          isTajweed: isTajweed,
+          asrAcoustics: asrAcoustics,
+          strictSkip: strictSkip,
+          isFinal: isFinal,
+          speech: speech,
+        );
 
+    final WordMatchResult? primary = match(fullPhonemes, refStart, refEnd);
     if (primary == null &&
         matcher.lastRejectReason == 'waitingTrailingPhoneme') {
       return null;
-    }
-
-    if (alts.isEmpty) {
-      if (primary == null) return null;
-      return VariantMatchResult(
-        result: primary,
-        variantForm: null,
-        variantClasses: null,
-        variantRules: null,
-      );
     }
 
     WordMatchResult? bestRes = primary;
@@ -665,22 +683,7 @@ class VariantWordMatcher {
 
     for (int i = 0; i < alts.length; i++) {
       final alt = alts[i];
-      final String altPhoneme = alt.phoneme;
-      final altRes = matcher.matchWord(
-        asrText: asrText,
-        asrTimestamps: asrTimestamps,
-        asrOffset: asrOffset,
-        asrEnd: asrEnd,
-        fullPhonemes: altPhoneme,
-        refStart: 0,
-        refEnd: altPhoneme.length,
-        config: config,
-        isTajweed: isTajweed,
-        asrAcoustics: asrAcoustics,
-        strictSkip: strictSkip,
-        isFinal: isFinal,
-        speech: speech,
-      );
+      final altRes = match(alt.phoneme, 0, alt.phoneme.length);
       if (altRes == null || altRes.tokensConsumed <= 0) continue;
       if (bestRes != null &&
           altRes.matchStart == bestRes.matchStart &&
@@ -722,12 +725,11 @@ class VariantWordMatcher {
         config.policy.maxVowelEdits == 0 &&
         !isFinal &&
         speech) {
-      final int effectiveEnd = min(asrEnd ?? asrText.length, asrText.length);
       final int matchEnd = asrOffset + bestRes.tokensConsumed;
       final String primary =
           fullPhonemes.substring(refStart, min(refEnd, fullPhonemes.length));
       final String matched = bestAlt?.phoneme ?? primary;
-      final int remLen = effectiveEnd - matchEnd;
+      final int remLen = asrText.length - matchEnd;
       bool canExtend(String f) =>
           f.length > matched.length + remLen &&
           f.startsWith(matched) &&

@@ -301,7 +301,7 @@ Every failure condition raises a typed `QuranTarteelException(code, [cause])`:
 | `uninitialized` | `initialize()` / `setTarget*` / `feedTranscript` / `VoiceSearchController` before repository or scorer is initialized. |
 | `disposed` | Using `QuranScorer` or `TajweedSessionBinder` after `dispose()`. |
 | `invalidReferenceData` | Malformed `words_phonemes.json` structure, non-contiguous surah/ayah keys, or invalid rule/class metadata. |
-| `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null`. |
+| `missingCalibrationThreshold` | `TajweedConfig.checkQalqalah` triggers on a Qalqalah letter while `qalqalahTau == null` (reported on `onEvent`; the other checks go on). |
 | `missingAcousticHead` | `log_probs` is missing, or `requireQalqalahHead: true` and `attr_qalqalah` is missing / `classes < 3` / invalid `frameMs`. |
 | `isolateStartTimeout` | Background alignment isolate did not complete startup handshake within 10 seconds. |
 

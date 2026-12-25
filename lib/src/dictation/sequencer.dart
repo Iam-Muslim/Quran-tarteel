@@ -26,12 +26,12 @@ class DictationSequencer {
   List<List<WordTajweedRule>>? trackWordRules;
   List<int>? trackCharRuleClasses;
   List<List<ComposedWord>>? trackWordForms;
+  Set<int> _stopWords = const {};
 
   String currentSegmentAsrText = '';
   List<double> currentSegmentTimestamps = [];
   List<TokenNeuralAcoustics> currentSegmentNeuralAcoustics = [];
   List<int> currentSegmentCharTokenIndices = [];
-  List<double> currentSegmentTokenDurations = [];
   List<double> currentSegmentTokenStarts = [];
   List<double> currentSegmentTokenEnds = [];
   int asrCharAnchor = 0;
@@ -42,20 +42,24 @@ class DictationSequencer {
   int _lastReanchorAttemptOffset = -1;
   int _lastReanchorAttemptLen = -1;
 
+  /// The last global jump, or its undo when [from] is after [to].
+  ({int from, int to})? _lastJump;
+
   int targetWordCursor = 0;
   final Map<int, WordEvaluationVerdict> _committedVerdicts = {};
   final Map<int, int> _wordGenerations = {};
-  final List<
-      ({
-        int wordId,
-        int gen,
-        int variantIndex,
-        String cleanAsr,
-        List<ReciterError> base,
-        List<PendingQalqalahSite> sites,
-      })> _pendingQalqalah = [];
+  final Map<int, int> _wordRevisions = {};
+
+  /// Committed words with a check that needs sound not heard yet; graded again
+  /// on every sync and corrected with a verdict of a higher `revision`.
+  final List<({int wordId, int asrStart, VariantMatchResult match, int errors})>
+      _undecided = [];
   bool _isFinal = false;
   bool _speech = false;
+  bool _stopped = false;
+
+  /// The last token heard before each silent chunk.
+  final Set<int> _silentAfter = {};
 
   final QuranDictationMatcher _matcher = QuranDictationMatcher();
   TrackerConfig config = const TrackerConfig();
@@ -78,9 +82,9 @@ class DictationSequencer {
     );
   }
 
-  void _rebuildTajweedEngine() {
+  void _rebuildTajweedEngine([TajweedConfig? tajweed]) {
     _tajweedEngine = TajweedEngine(
-      config: config.tajweed,
+      config: tajweed ?? config.tajweed,
       recitationSpeed: config.recitationSpeed,
       onDebugLog: config.enableDebugLogs
           ? (msg) => _log(() => msg, tag: 'Tajweed')
@@ -248,14 +252,14 @@ class DictationSequencer {
 
   void _clearSegmentStream() {
     _setStreamWindow(0, '', [], [], []);
-    currentSegmentTokenDurations = [];
     currentSegmentTokenStarts = [];
     currentSegmentTokenEnds = [];
     asrCharAnchor = 0;
     _trimmedOffset = 0;
-    _pendingQalqalah.clear();
+    _undecided.clear();
     _resetReanchorAttempt();
-    _speech = false;
+    _speech = _stopped = false;
+    _silentAfter.clear();
   }
 
   Map<int, int> _invalidateFrom(int fromWordIndex) {
@@ -268,7 +272,8 @@ class DictationSequencer {
       newGenerations[w] = nextGen;
     }
     _committedVerdicts.removeWhere((w, _) => w >= fromWordIndex);
-    _pendingQalqalah.removeWhere((p) => p.wordId >= fromWordIndex);
+    _wordRevisions.removeWhere((w, _) => w >= fromWordIndex);
+    _undecided.removeWhere((p) => p.wordId >= fromWordIndex);
     return newGenerations;
   }
 
@@ -305,9 +310,12 @@ class DictationSequencer {
     trackWordRules = cmd.wordRules;
     trackCharRuleClasses = cmd.charRuleClasses;
     trackWordForms = cmd.wordForms;
+    _stopWords = cmd.stopWords;
 
     _committedVerdicts.clear();
     _wordGenerations.clear();
+    _wordRevisions.clear();
+    _lastJump = null;
     _clearSegmentStream();
     _targetEpoch = cmd.targetEpoch;
 
@@ -322,6 +330,7 @@ class DictationSequencer {
   void jumpToWord(JumpToWordCommand cmd) {
     _targetEpoch = cmd.targetEpoch;
     targetWordCursor = cmd.wordIndex.clamp(0, _wordCount);
+    _lastJump = null;
     _clearSegmentStream();
     _invalidateFrom(targetWordCursor);
     _log(
@@ -338,6 +347,8 @@ class DictationSequencer {
     }
     final bool prevSpeech = _speech;
     _isFinal = cmd.isFinal;
+    // One silent chunk also shows up inside a long Madd, two in a row do not.
+    _stopped = _isFinal || !(_speech || cmd.speech);
     _speech = cmd.speech;
 
     if (!cmd.isEmptyStateUpdate) {
@@ -356,11 +367,11 @@ class DictationSequencer {
           cmd.charTokenIndices ?? const [],
         );
       }
-      currentSegmentTokenDurations = cmd.tokenDurations ?? [];
       currentSegmentTokenStarts = cmd.tokenStarts ?? [];
       currentSegmentTokenEnds = cmd.tokenEnds ?? [];
     }
-    _resolvePendingQalqalah();
+    if (!_speech) _silentAfter.add(currentSegmentTokenEnds.length - 1);
+    _regradeUndecided();
     _processSequence();
     _logSpeech(prevSpeech);
     if (_isFinal && targetWordCursor > 0) {
@@ -405,7 +416,7 @@ class DictationSequencer {
       refEnd: range.end,
       asrOffset: asrOffset,
       strictSkip: strictSkip,
-      isFinal: _isFinal,
+      isFinal: _stopped,
       speech: _speech,
     );
   }
@@ -420,6 +431,105 @@ class DictationSequencer {
               ? trackWordRules![w]
               : const []);
 
+  /// Grades [matchInfo] at [anchorOffset], and keeps the word for another look
+  /// while one of its checks is undecided.
+  List<ReciterError>? _gradeWord(
+    int w,
+    int anchorOffset,
+    VariantMatchResult matchInfo,
+  ) {
+    final result = matchInfo.result;
+    if (!_isTajweedActive || result.trace.isEmpty) return null;
+    final List<ReciterError>? errors;
+    final bool undecided;
+    try {
+      (:errors, :undecided) = _tajweedEngine.evaluateWord(
+        wordId: w,
+        trace: result.trace,
+        fullPhonemes: fullPhonemes,
+        wordBoundaries: wordBoundaries,
+        currentAsrText: currentSegmentAsrText.substring(anchorOffset),
+        trackingAcoustics: currentSegmentNeuralAcoustics.sublist(
+          min(anchorOffset, currentSegmentNeuralAcoustics.length),
+        ),
+        charTokenIndices: currentSegmentCharTokenIndices.sublist(
+          min(anchorOffset, currentSegmentCharTokenIndices.length),
+        ),
+        tokenStarts: currentSegmentTokenStarts,
+        tokenEnds: currentSegmentTokenEnds,
+        tokensConsumed: result.tokensConsumed,
+        expectedWordRules: _expectedWordRules(w, matchInfo),
+        charRuleClasses: trackCharRuleClasses,
+        variantForm: matchInfo.variantForm,
+        variantClasses: matchInfo.variantClasses,
+        variantIndex: matchInfo.variantIndex,
+        silentAfter: _silentAfter,
+        endsAyah: _stopWords.contains(w),
+      );
+    } catch (e, stack) {
+      // A word that cannot be graded is reported, and still tracked.
+      onEvent(IsolateErrorEvent(e, stack));
+      if (e is! QuranTarteelException ||
+          e.code != QuranTarteelErrorCode.missingCalibrationThreshold) {
+        return null;
+      }
+      // Without its threshold only the Qalqalah check is left out.
+      _rebuildTajweedEngine(
+        _tajweedEngine.config.copyWith(checkQalqalah: false),
+      );
+      return _gradeWord(w, anchorOffset, matchInfo);
+    }
+    if (undecided && !_isFinal) {
+      _undecided.add((
+        wordId: w,
+        asrStart: _trimmedOffset + anchorOffset,
+        match: matchInfo,
+        errors: errors?.length ?? 0,
+      ));
+    }
+    return errors;
+  }
+
+  void _regradeUndecided() {
+    final waiting = [..._undecided];
+    _undecided.clear();
+    for (final p in waiting) {
+      final int anchorOffset = p.asrStart - _trimmedOffset;
+      final heard = p.match.result;
+      if (anchorOffset < 0 ||
+          anchorOffset + heard.tokensConsumed > currentSegmentAsrText.length ||
+          !currentSegmentAsrText.startsWith(
+            heard.cleanAsr,
+            anchorOffset + heard.matchStart,
+          )) {
+        continue;
+      }
+      final errors = _gradeWord(p.wordId, anchorOffset, p.match);
+      if (errors == null || errors.length <= p.errors) continue;
+      final int revision = _wordRevisions.update(
+        p.wordId,
+        (r) => r + 1,
+        ifAbsent: () => 2,
+      );
+      _log(
+        () => '⚠ w${p.wordId} rev=$revision [${errors.map(_tjErr).join(',')}]',
+        level: QuranTarteelLogLevel.warning,
+      );
+      _committedVerdicts[p.wordId] = WordEvaluationVerdict.tajweedWarning;
+      _emitVerdict(
+        p.wordId,
+        _wordGenerations[p.wordId]!,
+        false,
+        WordEvaluationVerdict.tajweedWarning,
+        heard.cleanAsr,
+        _getWordReference(p.wordId),
+        variantIndex: p.match.variantIndex,
+        revision: revision,
+        errors: errors,
+      );
+    }
+  }
+
   void _commitGreenAtAnchor(
     int w,
     int anchorOffset,
@@ -429,50 +539,12 @@ class DictationSequencer {
     if (prev != null && prev != WordEvaluationVerdict.skipped) return;
     final int generation = _wordGenerations.putIfAbsent(w, () => 1);
     final result = matchInfo.result;
-    final List<WordTajweedRule> expectedWordRules =
-        _expectedWordRules(w, matchInfo);
-
-    List<ReciterError>? tajweedErrors;
-    final List<PendingQalqalahSite>? pendingSites =
-        (_isTajweedActive && config.tajweed.checkQalqalah && !_isFinal && _speech)
-            ? []
-            : null;
-    if (_isTajweedActive && result.trace.isNotEmpty) {
-      tajweedErrors = _tajweedEngine.evaluateWord(
-        wordId: w,
-        trace: result.trace,
-        fullPhonemes: fullPhonemes,
-        wordBoundaries: wordBoundaries,
-        currentAsrText: currentSegmentAsrText.substring(anchorOffset),
-        trackingTimestamps: currentSegmentTimestamps.sublist(
-          min(anchorOffset, currentSegmentTimestamps.length),
-        ),
-        trackingAcoustics: currentSegmentNeuralAcoustics.sublist(
-          min(anchorOffset, currentSegmentNeuralAcoustics.length),
-        ),
-        charTokenIndices: currentSegmentCharTokenIndices.sublist(
-          min(anchorOffset, currentSegmentCharTokenIndices.length),
-        ),
-        tokenDurations: currentSegmentTokenDurations,
-        tokenStarts: currentSegmentTokenStarts,
-        tokenEnds: currentSegmentTokenEnds,
-        tokensConsumed: result.tokensConsumed,
-        expectedWordRules: expectedWordRules,
-        charRuleClasses: trackCharRuleClasses,
-        variantForm: matchInfo.variantForm,
-        variantClasses: matchInfo.variantClasses,
-        variantIndex: matchInfo.variantIndex,
-        pendingQalqalahOut: pendingSites,
-      );
-    }
-
+    final tajweedErrors = _gradeWord(w, anchorOffset, matchInfo);
     final String refText = _getWordReference(w);
 
-    final bool hasTajweedErrors =
-        tajweedErrors != null && tajweedErrors.isNotEmpty;
-    final verdict = hasTajweedErrors
-        ? WordEvaluationVerdict.tajweedWarning
-        : WordEvaluationVerdict.correct;
+    final verdict = tajweedErrors == null
+        ? WordEvaluationVerdict.correct
+        : WordEvaluationVerdict.tajweedWarning;
     _committedVerdicts[w] = verdict;
 
     final double startTs = result.timestamps.isNotEmpty
@@ -498,26 +570,6 @@ class DictationSequencer {
       endTimestamp: endTs,
       tajweedErrors: tajweedErrors,
     );
-    if (pendingSites != null && pendingSites.isNotEmpty) {
-      final int absBase = _trimmedOffset + anchorOffset;
-      _pendingQalqalah.add((
-        wordId: w,
-        gen: generation,
-        variantIndex: matchInfo.variantIndex,
-        cleanAsr: result.cleanAsr,
-        base: [...?tajweedErrors],
-        sites: [
-          for (final s in pendingSites)
-            (
-              predIndices: [for (final idx in s.predIndices) absBase + idx],
-              refText: s.refText,
-              predText: s.predText,
-              rule: s.rule,
-              refSpan: s.refSpan,
-            ),
-        ],
-      ));
-    }
   }
 
   void _commitSkippedAndAnchor({
@@ -576,80 +628,33 @@ class DictationSequencer {
     return anchorInfo;
   }
 
-  void _resolvePendingQalqalah({int? dropBeforeAbsOffset}) {
-    if (_pendingQalqalah.isEmpty) return;
-    final double? tau = config.tajweed.qalqalahTau;
-    final bool canWait =
-        _isTajweedActive && config.tajweed.checkQalqalah && !_isFinal && _speech;
-
-    for (int i = _pendingQalqalah.length - 1; i >= 0; i--) {
-      final p = _pendingQalqalah[i];
-      if (dropBeforeAbsOffset != null &&
-          p.sites.every((s) => s.predIndices.every((idx) => idx >= dropBeforeAbsOffset))) {
-        continue;
-      }
-      final added = <ReciterError>[];
-      bool waiting = false;
-      for (final s in p.sites) {
-        double? score;
-        bool gap = false;
-        for (final absIdx in s.predIndices) {
-          final int rel = absIdx - _trimmedOffset;
-          if (rel < 0 || rel >= currentSegmentNeuralAcoustics.length) {
-            gap = true;
-            break;
-          }
-          final ac = currentSegmentNeuralAcoustics[rel];
-          if (ac.hasQalqalahGap) {
-            gap = true;
-            break;
-          }
-          if (ac.isQalqalahComplete && ac.qalqalahScore != null) {
-            score = score == null ? ac.qalqalahScore : max(score, ac.qalqalahScore!);
-          }
-        }
-        if (gap) continue;
-        if (score == null) {
-          if (canWait && dropBeforeAbsOffset == null) waiting = true;
-          continue;
-        }
-        if (tau != null && score < tau) {
-          added.add(ReciterError(
-            errorType: ErrorCategory.tajweed,
-            speechErrorType: SpeechErrorType.replace,
-            durationStatus: TajweedDurationStatus.underheld,
-            expectedPh: s.refText,
-            predictedPh: s.predText,
-            expectedRule: s.rule,
-            refSpan: s.refSpan,
-          ));
-        }
-      }
-      if (waiting) continue;
-      _pendingQalqalah.removeAt(i);
-      if (added.isNotEmpty) {
-        _log(() => '⚠ w${p.wordId} qalqalah rev=2 [${added.map(_tjErr).join(',')}]', level: QuranTarteelLogLevel.warning);
-        _committedVerdicts[p.wordId] = WordEvaluationVerdict.tajweedWarning;
-        _emitVerdict(
-          p.wordId,
-          p.gen,
-          false,
-          WordEvaluationVerdict.tajweedWarning,
-          p.cleanAsr,
-          _getWordReference(p.wordId),
-          variantIndex: p.variantIndex,
-          revision: 2,
-          errors: [...p.base, ...added]..sort((a, b) => a.priority.compareTo(b.priority)),
-        );
-      }
-    }
-  }
-
   void _commitM0(int cursor, VariantMatchResult m0Info) {
     _commitGreenAtAnchor(cursor, asrCharAnchor, m0Info);
     asrCharAnchor += m0Info.result.tokensConsumed;
     targetWordCursor = cursor + 1;
     _resetReanchorAttempt();
+  }
+
+  /// The Madd that joins [w] to the next word is heard at its start, and lasts
+  /// until the next letter or a silence: the word is not over before that.
+  bool _isMaddStillHeld(int w, VariantMatchResult match) {
+    if (!_speech ||
+        _isFinal ||
+        !isTajweed ||
+        !config.tajweed.checkMadd ||
+        asrCharAnchor + match.result.tokensConsumed <
+            currentSegmentAsrText.length) {
+      return false;
+    }
+    final classes =
+        match.variantForm != null ? match.variantClasses : trackCharRuleClasses;
+    final int end = match.variantForm?.length ?? _wordRefRange(w).end;
+    final int cls =
+        classes == null || end > classes.length ? 0 : classes[end - 1];
+    final rules = _expectedWordRules(w, match);
+    return cls > 0 &&
+        cls <= rules.length &&
+        rules[cls - 1].ruleId == TajweedRuleType.maddMonfasel.ruleId;
   }
 
   void _processSequence() {
@@ -663,8 +668,11 @@ class DictationSequencer {
         targetWordCursor <= wordCount) {
       final int cursor = targetWordCursor;
       final bool atEnd = cursor >= wordCount;
+      // After the last word, only a jump can still be undone.
       final bool canReanchor = config.enableAutoReanchor &&
-          (!atEnd || config.reanchor.allowBackward);
+          (!atEnd ||
+              config.reanchor.allowBackward ||
+              canLookback && _lastJump != null);
       if (atEnd && !canLookback && !canReanchor) break;
 
       final VariantMatchResult? m0Info = atEnd
@@ -674,6 +682,7 @@ class DictationSequencer {
           m0Info.result.consEdits == 0 &&
           m0Info.result.skippedCons == 0;
       if (m0ExactCons) {
+        if (_isMaddStillHeld(cursor, m0Info)) break;
         _commitM0(cursor, m0Info);
         continue;
       }
@@ -693,6 +702,16 @@ class DictationSequencer {
           disallowSkippedCons: m0Info != null,
         );
         if (anchorInfo == null) continue;
+        // Much more was heard than the words left out: the reader is elsewhere.
+        if (anchorInfo.result.skippedCons >
+            PhoneticSymbols.countConsonants(
+                  fullPhonemes,
+                  wordBoundaries[cursor],
+                  wordBoundaries[w],
+                ) +
+                4) {
+          continue;
+        }
 
         _commitSkippedAndAnchor(
           startWord: cursor,
@@ -711,19 +730,24 @@ class DictationSequencer {
 
       bool lookedBack = false;
       if (canLookback) {
-        for (
-          int back = 1;
-          back <= maxLookbackWords && cursor - back >= 0;
-          back++
-        ) {
-          final int w = cursor - back;
-          final prevVerdict = _committedVerdicts[w];
-          if (prevVerdict == null || !lookbackTargets.contains(prevVerdict)) {
-            continue;
-          }
-
+        final jump = _lastJump;
+        for (final int w in [
+          for (int back = 1; back <= maxLookbackWords && back <= cursor; back++)
+            if (lookbackTargets.contains(_committedVerdicts[cursor - back]))
+              cursor - back,
+          // A jump just made is undone if the reader is still where it left.
+          if (jump != null &&
+              jump.from < jump.to &&
+              cursor - jump.to <= maxLookbackWords)
+            for (
+              int back = 0;
+              back <= maxLookbackWords && back <= jump.from;
+              back++
+            )
+              jump.from - back,
+        ]) {
           final bool strictLookback =
-              prevVerdict == WordEvaluationVerdict.correct;
+              _committedVerdicts[w] == WordEvaluationVerdict.correct;
           final anchorInfo = _matchConfirmedAnchor(
             w,
             disallowSkippedCons: m0Info != null || strictLookback,
@@ -758,6 +782,9 @@ class DictationSequencer {
             newGenerations: newGenerations,
           );
           _commitM0(w, anchorInfo);
+          if (jump != null && jump.from < jump.to && w <= jump.from) {
+            _lastJump = (from: jump.to, to: w);
+          }
           lookedBack = true;
           break;
         }
@@ -765,6 +792,7 @@ class DictationSequencer {
       if (lookedBack) continue;
 
       if (m0Info != null) {
+        if (_isMaddStillHeld(cursor, m0Info)) break;
         _commitM0(cursor, m0Info);
         continue;
       }
@@ -781,9 +809,12 @@ class DictationSequencer {
 
     if (asrCharAnchor > _slidingWindowCushion + _slidingWindowTrimBatch &&
         asrCharAnchor <= currentSegmentAsrText.length) {
-      final int trim = asrCharAnchor - _slidingWindowCushion;
+      // A word still waiting for its grade stays in the window.
+      final int trim = _undecided.fold(
+        asrCharAnchor - _slidingWindowCushion,
+        (int t, p) => min(t, p.asrStart - _trimmedOffset),
+      );
       if (trim > 0 && trim <= currentSegmentAsrText.length) {
-        _resolvePendingQalqalah(dropBeforeAbsOffset: _trimmedOffset + trim);
         _trimmedOffset += trim;
         _setStreamWindow(
           trim,
@@ -818,6 +849,17 @@ class DictationSequencer {
     _lastReanchorAttemptOffset = asrCharAnchor;
     _lastReanchorAttemptLen = currentTotalLen;
 
+    final jump = _lastJump;
+    final int near = config.policy.lookbackTargetVerdicts.isEmpty
+        ? 0
+        : config.policy.maxLookbackWords;
+    // Where the reader was before the jump. It is kept until they have clearly
+    // read on, so that a slip into a similar ayah can be undone.
+    final int home = jump != null &&
+            jump.from < jump.to &&
+            targetWordCursor - jump.to <= 4 * near
+        ? jump.from
+        : targetWordCursor;
     final String rawQuery = currentSegmentAsrText.substring(asrCharAnchor);
     final result = AutoReanchorFinder.findReanchor(
       rawQuery: rawQuery,
@@ -825,24 +867,49 @@ class DictationSequencer {
       wordBoundaries: wordBoundaries,
       wordCount: _wordCount,
       targetWordCursor: targetWordCursor,
+      minWordIndex: home,
       config: config,
     );
 
     if (result == null) return;
 
     final int candidateOffset = asrCharAnchor + result.probeOffset;
+    // The probe may start inside a word: land on the word that starts first, not
+    // on a later repeat of the other one.
+    int? startOf(int w) => w < _wordCount
+        ? _matchWordSlice(w, candidateOffset, strictSkip: false)
+            ?.result
+            .matchStart
+        : null;
     int verifiedWord = result.wordIndex;
-    if (_matchWordSlice(verifiedWord, candidateOffset, strictSkip: false) == null) {
-      if (++verifiedWord >= _wordCount ||
-          _matchWordSlice(verifiedWord, candidateOffset, strictSkip: false) == null) {
-        return;
-      }
-    }
+    final int? here = startOf(verifiedWord);
+    final int? next = startOf(verifiedWord + 1);
+    if (here == null && next == null) return;
+    if (here == null || next != null && next < here) verifiedWord++;
     if (verifiedWord == targetWordCursor) return;
+    // Back to that place or after it, never into the words read since the jump.
+    if (jump != null &&
+        !config.reanchor.allowBackward &&
+        verifiedWord < targetWordCursor &&
+        verifiedWord >= jump.to) {
+      return;
+    }
+    // After an undo, no jump to the same place until the reader has read on.
+    if (jump != null &&
+        jump.from > jump.to &&
+        targetWordCursor - jump.to <= near &&
+        (verifiedWord - jump.from).abs() <= near) {
+      return;
+    }
 
     final int oldCursor = targetWordCursor;
     asrCharAnchor = candidateOffset;
     targetWordCursor = verifiedWord;
+    _lastJump = jump != null && home < oldCursor && verifiedWord <= home + near
+        ? (from: jump.to, to: verifiedWord)
+        : verifiedWord > home
+            ? (from: home, to: verifiedWord)
+            : null;
     final newGenerations = _invalidateFrom(targetWordCursor);
     _resetReanchorAttempt();
 

@@ -314,10 +314,10 @@ class TajweedTakeDecoder {
     );
   }
 
-  /// Extracts `P(burst) = sum(attr_qalqalah[:,1] + attr_qalqalah[:,2]) / windowFrames`
-  /// over the `240 ms` window `[e+2, e+14)` (at 20 ms/frame) following token end `e`,
-  /// tracking per-frame coverage so gapped or incomplete windows return
-  /// `score: null` and `isComplete: false`.
+  /// Extracts `P(burst)`: the mean of `attr_qalqalah[:,1] + attr_qalqalah[:,2]`
+  /// over the loudest `240 ms` window that starts from `0` to `240 ms` after the
+  /// token's spike (the burst follows the spike at no fixed distance).
+  /// Gapped or incomplete frames return `score: null` and `isComplete: false`.
   static ({
     double? score,
     int coveredFrames,
@@ -338,52 +338,31 @@ class TajweedTakeDecoder {
         'Invalid frameMs ($frameMs) or baseFrameMs ($baseFrameMs)',
       );
     }
-    const int qalqalahWindowMs = 240;
-    final int windowFrames = max(1, qalqalahWindowMs ~/ frameMs);
-    if (tokenIndex < 0 || tokenIndex >= tokens.length || frameProbs.isEmpty) {
-      return (
-        score: null,
-        coveredFrames: 0,
-        expectedFrames: windowFrames,
-        isComplete: false,
-        hasGap: false,
-      );
-    }
-    final TajweedToken token = tokens[tokenIndex];
-    final int winStart = ((token.lastMs + baseFrameMs) ~/ frameMs) + 2;
-    if (winStart >= frameProbs.length) {
-      return (
-        score: null,
-        coveredFrames: 0,
-        expectedFrames: windowFrames,
-        isComplete: false,
-        hasGap: false,
-      );
-    }
-
-    final int targetWinEnd = winStart + windowFrames;
-    final int winEnd = min(frameProbs.length, targetWinEnd);
+    final int windowFrames = max(1, 240 ~/ frameMs);
+    final int start = tokenIndex >= 0 && tokenIndex < tokens.length
+        ? tokens[tokenIndex].lastMs ~/ frameMs
+        : frameProbs.length;
+    final int targetEnd = start + 2 * windowFrames;
 
     double sum = 0.0;
+    double best = 0.0;
     int covered = 0;
     bool hasGap = false;
-    for (int f = winStart; f < winEnd; f++) {
-      final bool isCovered = f < frameCovered.length && frameCovered[f];
-      if (!isCovered) {
+    for (int f = start; f < min(frameProbs.length, targetEnd); f++) {
+      if (f >= frameCovered.length || !frameCovered[f]) {
         hasGap = true;
         continue;
       }
-      sum += frameProbs[f];
       covered++;
+      sum += frameProbs[f];
+      if (f >= start + windowFrames) sum -= frameProbs[f - windowFrames];
+      best = max(best, sum);
     }
-
-    final bool reachedTargetEnd = frameProbs.length >= targetWinEnd;
-    final bool isComplete =
-        reachedTargetEnd && !hasGap && covered == windowFrames;
+    final bool isComplete = covered == targetEnd - start;
     return (
-      score: isComplete ? (sum / windowFrames) : null,
+      score: isComplete ? best / windowFrames : null,
       coveredFrames: covered,
-      expectedFrames: windowFrames,
+      expectedFrames: targetEnd - start,
       isComplete: isComplete,
       hasGap: hasGap,
     );

@@ -105,7 +105,7 @@ After forward matching fails, if `maxLookbackWords > 0` (default `8`) and `lookb
 
 When both pass, `DictationSequencer` performs an immediate **local lookback** (calls `_invalidateFrom(w)`, emits `AutoReanchorEvent` with `editDistance: 0` and incremented `newGenerations`, and re-commits from `w`).
 
-Post-final-word edge case: once `targetWordCursor == wordCount`, the sequencer skips forward matching and exits immediately unless local lookback (`canLookback`) or backward auto-reanchor (`enableAutoReanchor && reanchor.allowBackward`) is enabled.
+Post-final-word edge case: once `targetWordCursor == wordCount`, the sequencer skips forward matching and exits immediately unless local lookback (`canLookback`) or backward auto-reanchor (`enableAutoReanchor && reanchor.allowBackward`) is enabled. A wrong jump into the last ayah can still be undone from there.
 
 > **Recommended: keep local lookback off (`maxLookbackWords: 0`).** There is no separate boolean toggle — setting `MatchingPolicy(maxLookbackWords: 0)` (or `lookbackTargetVerdicts: const {}`) disables local lookback completely. Leave it disabled unless your app specifically wants automatic backward jumps and highlight clearing when a reciter re-reads earlier words. If you also enable global auto-reanchor (`enableAutoReanchor: true`), pair `maxLookbackWords: 0` with `ReanchorPolicy(allowBackward: false)` to block backward jumps there too.
 
@@ -153,12 +153,23 @@ Inside `DictationSequencer._attemptAutoReanchor()`:
 1. Local DTW failed to match `targetWordCursor .. targetWordCursor + maxLookaheadWords` and local lookback did not match.
 2. `config.enableAutoReanchor == true` and `unconsumedLen >= config.reanchorStallThreshold`.
 3. Deduplicated per `(asrCharAnchor, segmentLength)` so the same stalled buffer isn't re-probed twice.
-4. `AutoReanchorFinder.findReanchor` probes up to 3 query windows against `fullPhonemes` using `findNearMatches(..., maxDist = (qLen * maxDistRatio).toInt())`:
+4. `AutoReanchorFinder.findReanchor` probes up to 3 query windows against `fullPhonemes` using `findNearMatches(..., maxDist + ambiguityDistGap)`, where `maxDist = (qLen * maxDistRatio).toInt()` is the limit for the match itself and the rest only shows its rivals:
    - **Full window:** first `min(fullQueryMaxLen, rawQuery.length)` chars (`offset = 0`)
    - **Front window** (if needed and `fullLen > frontQueryMaxLen`): first `frontQueryMaxLen` chars (`offset = 0`)
    - **Tail window** (if needed and `rawQuery.length > tailQueryMaxLen`): last `tailQueryMaxLen` chars (`offset = rawQuery.length - tailLen`) — recovers when earlier speech was noisy.
-5. **Direction & self-match filter:** All active-track matches participate in sorting and the Mutashabihat ambiguity guard first (so stalling at a repeated passage cannot make its distant twin appear "unique"). If the best match is `targetWordCursor` (or `<= targetWordCursor` when `allowBackward` is `false`), reanchor returns `null`.
-6. **Mutashabihat ambiguity guard:** Candidates are sorted by `(dist, wordIndex)`. If any competing candidate differs in position by `> ambiguityWordGap` words AND has distance within `< ambiguityDistGap` of the best match (`(c.dist - best.dist) < ambiguityDistGap`), reanchor returns `null` and waits for more reciter context instead of jumping to the wrong verse.
+5. **Direction & self-match filter:** All active-track matches participate in sorting and the Mutashabihat ambiguity guard first (so stalling at a repeated passage cannot make its distant twin appear "unique"). If the best match is further than `maxDist`, is `targetWordCursor`, or is before it when `allowBackward` is `false`, reanchor returns `null` (one exception: undoing a jump, below).
+6. **Mutashabihat ambiguity guard:** Candidates are sorted by `(dist, wordIndex)`. If any competing candidate differs in position by `> ambiguityWordGap` words AND has distance within `< ambiguityDistGap` of the best match (`(c.dist - best.dist) < ambiguityDistGap`), reanchor returns `null` and waits for more reciter context instead of jumping to the wrong verse. A competitor counts even when it is just past `maxDist`.
+
+### Undoing a Wrong Jump
+A reader who slips into a similar ayah really recites its words, so no guard can stop that jump. When they correct themselves, the tracker returns to where they were, also when `allowBackward` is `false`. This needs local lookback (with `maxLookbackWords: 0` or no `lookbackTargetVerdicts`, `allowBackward: false` is strictly forward-only) and is limited, so that tracking keeps moving forward:
+
+- **Only to the reader's own place:** the words around where the jump left (up to `maxLookbackWords` before it), or on a stall also further on, but always before the jump's landing. A second jump on top of the first keeps the first place.
+- **Only for a while:** at once within `maxLookbackWords` words after the jump, and on a stall within four times as many (`32` by default). After that the jump stands.
+- **Not back and forth:** after an undo, there is no jump to the same place until the reader has read more than `maxLookbackWords` words on. A forgotten ayah elsewhere is still found.
+
+An undo is an `AutoReanchorEvent` with `newWordIndex < previousWordIndex`, handled like a local lookback. `jumpToWord` and a new target forget the jump; a new mic take does not.
+
+> **Low thresholds:** with a `reanchorStallThreshold` of `30`..`40`, a skip is usually found within 5 to 10 words. Pair it with `ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15)`. Then `maxLookbackWords` decides what happens after a wrong jump: at its default the jump can be undone, and with `0` (strictly forward-only) it stands.
 
 ### `ReanchorPolicy` Reference
 
@@ -172,7 +183,7 @@ Inside `DictationSequencer._attemptAutoReanchor()`:
 | `tailQueryMaxLen` | `28` | Trailing fallback probe length to shed corrupted prefix audio. |
 | `ambiguityWordGap` | `2` | Minimum word separation considered a distinct Mutashabihat occurrence. |
 | `ambiguityDistGap` | `3` | Required edit-distance lead over a distant competing match to commit jump. |
-| `allowBackward` | `true` | Allow active-track backward re-anchoring on stalls. Set `false` to restrict `AutoReanchorFinder` to strictly forward jumps (`wordIndex > targetWordCursor`). |
+| `allowBackward` | `true` | Allow active-track backward re-anchoring on stalls. Set `false` for forward jumps only (`wordIndex > targetWordCursor`), apart from undoing one. |
 
 When a jump succeeds:
 - `targetWordCursor` moves to `result.wordIndex` (so forward jumps skip intervening words without emitting `skipped` red errors for every intervening word).

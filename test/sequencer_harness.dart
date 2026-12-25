@@ -91,7 +91,6 @@ class SequencerHarness {
     List<double>? timestamps,
     List<TokenNeuralAcoustics>? neuralAcoustics,
     List<int>? charTokenIndices,
-    List<double>? tokenDurations,
     List<double>? tokenStarts,
     List<double>? tokenEnds,
   }) {
@@ -107,7 +106,6 @@ class SequencerHarness {
         neuralAcoustics:
             neuralAcoustics ?? List.filled(n, const TokenNeuralAcoustics()),
         charTokenIndices: charTokenIndices ?? List.generate(n, (i) => i),
-        tokenDurations: tokenDurations,
         tokenStarts: tokenStarts,
         tokenEnds: tokenEnds,
         isFinal: isFinal,

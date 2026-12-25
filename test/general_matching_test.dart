@@ -54,6 +54,15 @@ void main() {
         speech: speech,
       );
 
+  test('a short word is not found by chance far ahead', () {
+    // Surah 113: the Maa of ayah 2 is not the Mi of ayah 4.
+    expect(match('مaa', 'غaaسiقiنءiذaaوaقaبوaمi'), isNull);
+    expect(match('مaa', 'غaaسiقiنءiذaaوaقaبوaمaa'), isNotNull);
+    // Near the reader's place it may still be misheard.
+    expect(match('مaa', 'مi'), isNotNull);
+    expect(match('مaa', 'نaمa'), isNotNull);
+  });
+
   test('reports general mode results on far words, similar words, and ASR slips', () {
     final farWords = <(String ref, String asr, String label)>[
       // Completely unrelated words (0 shared consonants)

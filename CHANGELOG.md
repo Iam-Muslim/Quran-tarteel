@@ -8,6 +8,22 @@
 
 All notable changes to the `quran_tarteel` package are documented in this file.
 
+## Unreleased
+
+* **Tajweed lengths measured correctly:** Holds longer than 1.25 s (2.50 s for the long madds) were read as 0.08 s, so well-held madds were reported as too short. Madd Leen now counts the gap before its letter, where it is held, and a Shaddah or Ghunnah after a long Madd gets its own length.
+* **No more ungraded rules at a word's end:** A Madd or Ghunnah that ends a word (nearly every Monfasel) is graded once the next letter is heard, and a Qalqalah when stopping is no longer dropped when speech pauses. A late error arrives as a `WordVerdictEvent` with `revision: 2`, as before, and a second one on the same word with `3`. A sound that ends a word can also be too long, unless a silence or the end of the ayah follows it, where the reciter may have stopped.
+* **A Monfasel word ends with its Madd:** In Tajweed mode the word is accepted when the next letter is heard or speech stops, not when the Madd starts.
+* **Qalqalah window follows the burst:** `extractTokenQalqalah` takes the loudest 240 ms window near the letter instead of one at a fixed distance, which missed the burst in correct recitation.
+* **Limits set from real recitation:** Each speed's limits come from reciters of that speed (see `doc/TAJWEED_RULES_AND_GRADING.md`), and the shortest accepted hold grows from `fast` to `slow` in every Madd, Ghunnah and Shaddah. Aared and Leen need more than two counts in `normal` and more than four in `slow`.
+* **Words are no longer judged before they end:** In `general` mode a word whose last letter also comes earlier in it could be judged at the earlier one, and one silent chunk inside a long Madd dropped the letter after it. Both now wait for the ending. Waqf is still accepted as soon as speech stops, and `strict` mode is unchanged.
+* **Faster words without Tajweed:** In `general` mode with `isTajweed: false`, the next word is accepted once all its consonants are heard, without waiting for its last vowel. Tajweed mode still waits for every letter and vowel until speech stops.
+* **Short words are not found by chance:** In `general` mode a word of one or two consonants (`ما`, `لا`, `في`) that comes after more than three unmatched consonants has to be heard exactly. It could turn green on a similar sound in a later word. Skipping up to `maxLookaheadWords` words also no longer jumps over much more speech than those words hold, which is left to the auto-reanchor.
+* **Fewer wrong auto-reanchor jumps:** A similar passage just past the allowed distance now also blocks an uncertain jump. A jump into a similar ayah is undone when the reader corrects themselves, also with `allowBackward: false` (needs `maxLookbackWords > 0`). The undo never goes into the words read since the jump, only soon after the jump, also when the jump reached the last word, and never back and forth. A jump now also lands on the word being read, not on a later repeat of it, which left the words in between unmarked.
+* **A missing `qalqalahTau` no longer stops tracking:** `missingCalibrationThreshold` still reaches `onEvent` as an error, and only the Qalqalah check is left out.
+* **Faster long searches:** Queries over 64 characters, and every query on web, take about a third of the time with the same results. A `VoiceSearchController` disposed while loading no longer leaves its worker running.
+* **Example & docs:** The example waits for a take to end before it changes surah, and the quick start turns on forward-only auto-reanchor.
+* **Less code:** One re-grading path replaces the separate pending-Qalqalah one, one Myers scan serves both search passes, and duplicate parameters, presets and error builders are gone. The public API is unchanged.
+
 ## 2.0.0
 
 * **Track-Based Scoring API (Breaking):** Replaced surah-coupled alignment coordinates and `ContinuousQuranWord` / `QuranCoordinate` with track-local `QuranTrack` indexing and 1-based `QuranWordKey` (`({int surah, int ayah, int word})`). Added `QuranScorer.setTargetTrack`, `setTargetRange`, `setTargetSurah`, `setTargetAyah`, `setTargetWord`, `jumpToWord`, `keyOf(wordIndex, {trackId})`, and `TrackCompletedEvent`. Moved `WordEvaluationVerdict` and `PhonemeSpan` into `core_types.dart`.

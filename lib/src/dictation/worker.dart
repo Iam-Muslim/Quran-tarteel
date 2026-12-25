@@ -30,6 +30,9 @@ class LoadTrackCommand extends IsolateCommand {
   final List<int>? charRuleClasses;
   final List<List<ComposedWord>>? wordForms;
 
+  /// Words after which the reciter usually stops: the last one of each ayah.
+  final Set<int> stopWords;
+
   const LoadTrackCommand({
     required this.trackId,
     required this.fullPhonemes,
@@ -40,6 +43,7 @@ class LoadTrackCommand extends IsolateCommand {
     this.wordRules,
     this.charRuleClasses,
     this.wordForms,
+    this.stopWords = const {},
   });
 }
 
@@ -53,7 +57,6 @@ class SyncStreamCommand extends IsolateCommand {
   final bool isEmptyStateUpdate;
   final List<TokenNeuralAcoustics> neuralAcoustics;
   final List<int>? charTokenIndices;
-  final List<double>? tokenDurations;
   final List<double>? tokenStarts;
   final List<double>? tokenEnds;
   final bool speech;
@@ -68,7 +71,6 @@ class SyncStreamCommand extends IsolateCommand {
     this.isEmptyStateUpdate = false,
     this.neuralAcoustics = const [],
     this.charTokenIndices,
-    this.tokenDurations,
     this.tokenStarts,
     this.tokenEnds,
     this.speech = false,
