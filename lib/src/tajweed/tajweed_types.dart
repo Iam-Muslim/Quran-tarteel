@@ -229,7 +229,7 @@ enum ErrorCategory { tajweed, normal, tashkeel }
 
 enum SpeechErrorType { insert, delete, replace }
 
-enum AlignmentOp { match, replace, delete, insert }
+enum AlignmentOp { match, replace, delete, insert, faint }
 
 class PhonemeGroupAlignment {
   final AlignmentOp opType;

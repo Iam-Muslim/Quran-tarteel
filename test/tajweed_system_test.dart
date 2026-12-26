@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
@@ -7,6 +8,22 @@ import 'package:quran_tarteel/src/dictation/worker.dart';
 import 'package:quran_tarteel/src/tajweed/tajweed_engine.dart';
 
 import 'sequencer_harness.dart';
+
+class _Vocab implements TajweedTokens {
+  @override
+  final List<String> names;
+  const _Vocab(this.names);
+  @override
+  int get blank => 0;
+  @override
+  int? get wordBar => 1;
+  @override
+  int get count => names.length;
+  @override
+  String name(int id) => names[id];
+  @override
+  int? id(String name) => names.indexOf(name);
+}
 
 void main() {
   group('CalibrationProfile & qalqalahTau defaults', () {
@@ -223,6 +240,98 @@ void main() {
         throwsA(isA<QuranTarteelException>()),
       );
     });
+  });
+
+  test('decodeChunk keeps the letters heard just before a token', () {
+    const names = ['<blank>', '|', 'a', 'م', 'ء', 'ن'];
+    // [heard]: the letter of a 40 ms frame that lost to the blank, or two when
+    // the model wavers. The letter `ن` is written from frame 30 on.
+    TokenNeuralAcoustics decode(Map<int, List<int>> heard) {
+      final frames = [
+        for (int f = 0; f < 32; f++)
+          TajweedFrame(
+            index: f,
+            top: f < 30 ? 0 : 5,
+            topLogProb: log(0.6),
+            runnerUp: 2,
+            runnerUpLogProb: log(0.01),
+            margin: 0.1,
+            topK: [f < 30 ? 0 : 5, ...?heard[f]],
+            topKLogProbs: [
+              log(0.6),
+              for (final _ in heard[f] ?? const <int>[])
+                log(0.38 / heard[f]!.length),
+            ],
+          ),
+      ];
+      return TajweedTakeDecoder(
+        vocab: const _Vocab(names),
+        requireQalqalahHead: false,
+      ).decodeChunk(
+        TajweedChunk(
+          index: 0,
+          startMs: 0,
+          endMs: 1280,
+          firstFrame: 0,
+          speech: true,
+          backend: const TajweedBackend(
+            kind: TajweedBackendKind.cpu,
+            name: 'cpu',
+            stage: TajweedBackendStage.cpu,
+          ),
+          heads: TajweedHeads(
+            [
+              TajweedHead(
+                name: 'log_probs',
+                kind: TajweedHeadKind.ctc,
+                frameMs: 40,
+                frames: 32,
+                classes: 1,
+                values: Float32List(32),
+              ),
+            ],
+            null,
+            names,
+            0,
+            0,
+          ),
+          decoded: TajweedDecoded(
+            tokens: const [
+              TajweedToken(
+                id: 5,
+                name: 'ن',
+                firstMs: 1200,
+                peakMs: 1200,
+                lastMs: 1240,
+                confidence: 1,
+              ),
+            ],
+            frames: frames,
+            settled: 0,
+            isFinal: false,
+            wordBar: 1,
+          ),
+        ),
+      ).neuralAcoustics.single;
+    }
+
+    // Not the sound of a second before, nor the start of the letter itself.
+    final loose = decode({2: [3], 24: [4], 29: [5]});
+    expect(loose.faintBefore.keys, ['ء']);
+    expect(loose.whisperedBefore, isEmpty);
+
+    // Three weak letters close together are a whispered word, however long ago.
+    final whispered = decode({5: [4], 8: [2], 11: [3], 29: [5]});
+    expect([for (final w in whispered.whisperedBefore) w.token], ['ء', 'a', 'م']);
+    // Counted from the end of the written letter, at 1.28 s.
+    expect(whispered.whisperedBefore.first.start, closeTo(0.2 - 1.28, 1e-9));
+    expect(whispered.faintBefore, isEmpty);
+    // Not when they are far apart, or when the model wavers, as in noise.
+    expect(decode({1: [4], 13: [2], 25: [3]}).whisperedBefore, isEmpty);
+    expect(
+      decode({5: [4], 8: [2, 5], 11: [3]}).whisperedBefore,
+      isEmpty,
+    );
   });
 
   group('TajweedEngine rules & SpanDurationCalculator', () {
@@ -745,6 +854,31 @@ void main() {
       expect(h.latestVerdicts[1], WordEvaluationVerdict.tajweedWarning);
       expect(h.latestVerdicts[2], WordEvaluationVerdict.correct);
       expect(h.events.whereType<IsolateErrorEvent>(), hasLength(1));
+    });
+
+    test('a letter that was heard but not written is no mistake', () {
+      WordEvaluationVerdict? read(Map<String, double> faintBefore) {
+        const heard = 'وaفaحaقaرaءa'; // of وaفaتaحa, then the next word
+        final h = SequencerHarness.fromWords(
+          ['وaفaتaحa', 'قaرaءa'],
+          isTajweed: true,
+        );
+        h.feed(
+          heard,
+          isFinal: true,
+          neuralAcoustics: [
+            for (int i = 0; i < heard.length; i++)
+              TokenNeuralAcoustics(faintBefore: i == 4 ? faintBefore : const {}),
+          ],
+        );
+        return h.latestVerdicts[0];
+      }
+
+      expect(read(const {}), WordEvaluationVerdict.tajweedWarning);
+      expect(
+        read(const {'ت': 0.4, 'a': 0.3}),
+        WordEvaluationVerdict.correct,
+      );
     });
 
     test('a word whose rules are missing is reported once and passed', () {

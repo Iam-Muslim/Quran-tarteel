@@ -213,6 +213,126 @@ void main() {
     );
   });
 
+  test('a letter that was heard but not written counts, but never in strict', () {
+    WordMatchResult? match(
+      String ref,
+      String asr,
+      Map<int, Map<String, double>> faintBefore, {
+      MatchingStrictness strictness = MatchingStrictness.general,
+      bool isWhispered = false,
+      bool isTajweed = false,
+    }) =>
+        QuranDictationMatcher().matchWord(
+          asrText: asr,
+          asrTimestamps: [for (int i = 0; i < asr.length; i++) i * 0.05],
+          fullPhonemes: ref,
+          refStart: 0,
+          refEnd: ref.length,
+          config: TrackerConfig(matchingStrictness: strictness),
+          isTajweed: isTajweed,
+          isFinal: true,
+          asrAcoustics: [
+            for (int i = 0; i < asr.length; i++)
+              TokenNeuralAcoustics(
+                faintBefore: faintBefore[i] ?? const {},
+                isWhispered: isWhispered,
+              ),
+          ],
+        );
+    // The first letters after a pause are the ones that get lost.
+    expect(match('ءiنaa', 'نaa', {}), isNull);
+    final heard = {0: {'ء': 0.4, 'i': 0.3}};
+    expect(match('ءiنaa', 'نaa', heard), isNotNull);
+    // Another letter was heard, or almost nothing of the word is written.
+    expect(match('ءiنaa', 'نaa', {0: {'م': 0.4, 'i': 0.3}}), isNull);
+    final all = {0: {'و': 0.3, 'a': 0.3, 'م': 0.4}};
+    expect(match('وaمaa', 'aa', all), isNull);
+    // It is no excuse for another mistake in the word.
+    final first = {0: {'س': 0.4}};
+    expect(match('سaنaكتuبu', 'aنaكتuبu', first), isNotNull);
+    expect(match('سaنaكتuبu', 'aلaكتuبu', first), isNull);
+
+    // A long vowel too, unless Tajweed grades its length.
+    final long = {1: {'aa': 0.4}};
+    expect(match('فaaعiلa', 'فعلa', {}), isNull);
+    expect(match('فaaعiلa', 'فعلa', long), isNotNull);
+    expect(match('فaaعiلa', 'فعلa', long, isTajweed: true), isNull);
+
+    // A whispered word counts when every letter fits, a similar one does not.
+    expect(match('ءiلaيكuم', 'ءiلaيكuم', {}, isWhispered: true), isNotNull);
+    for (final said in ['ءiلaيهuم', 'ءuلaيكuم', 'ءiلaaيكuم', 'ءiلaكuم']) {
+      expect(match('ءiلaيكuم', said, {}), isNotNull, reason: said);
+      expect(match('ءiلaيكuم', said, {}, isWhispered: true), isNull);
+    }
+    expect(match('ءiلa', 'ءiلaa', {}, isWhispered: true), isNull);
+
+    // Strict stays exact: neither a consonant nor a vowel is excused.
+    const strict = MatchingStrictness.strict;
+    expect(match('ءiنaa', 'نaa', heard, strictness: strict), isNull);
+    expect(match('ءiنaa', 'ءنaa', {1: {'i': 0.4}}, strictness: strict), isNull);
+    expect(match('ءiنaa', 'ءiنaa', heard, strictness: strict), isNotNull);
+    expect(
+      match('ءiنaa', 'ءiنaa', {}, strictness: strict, isWhispered: true),
+      isNull,
+    );
+  });
+
+  test('one bad word does not turn the next one red', () {
+    // 33:12, "وعدنا الله" left out and one letter of "ورسوله" misheard.
+    const words = ['وaعaدaنa', 'لaaهu', 'وaرaسuuلuهuu', 'ءiلaa', 'غuرuuرaa'];
+    List<WordEvaluationVerdict?> read(
+      String text, {
+      double sure = 0.5,
+      MatchingStrictness strictness = MatchingStrictness.general,
+    }) {
+      final h = SequencerHarness.fromWords(
+        words,
+        config: TrackerConfig(matchingStrictness: strictness),
+      )..feed(
+          text,
+          neuralAcoustics: [
+            for (final c in text.split(''))
+              TokenNeuralAcoustics(altProbs: {c: sure}),
+          ],
+        );
+      return [for (int i = 0; i < words.length; i++) h.latestVerdicts[i]];
+    }
+
+    const red = WordEvaluationVerdict.skipped;
+    const green = WordEvaluationVerdict.correct;
+    const heard = 'وaرaثuuلuهuuءiلaaغuرuuرaa';
+    // "الله" is not found inside "لُهُ" either.
+    expect(read(heard), [red, red, green, green, green]);
+    // The model is sure that another letter was said, or strict is on.
+    expect(read(heard, sure: 0.95), [red, red, red, green, green]);
+    expect(
+      read(heard, strictness: MatchingStrictness.strict),
+      [red, red, red, green, green],
+    );
+    // A letter lost in the middle is not excused there.
+    expect(
+      read('وaرaلuهuuءiلaaغuرuuرaa'),
+      [red, red, red, green, green],
+    );
+  });
+
+  test('an added letter is excused only while the model is unsure of it', () {
+    WordMatchResult? match(double sure) => QuranDictationMatcher().matchWord(
+          asrText: 'يaعلaبمuuنa',
+          asrTimestamps: List.filled(11, 0),
+          fullPhonemes: 'يaعلaمuuنa',
+          refStart: 0,
+          refEnd: 10,
+          isFinal: true,
+          asrAcoustics: List.filled(
+            11,
+            TokenNeuralAcoustics(altProbs: {'ب': sure}),
+          ),
+        );
+    expect(match(0.8), isNotNull);
+    expect(match(0.95), isNull);
+  });
+
   test('tests the 3 real Surah Al-Hashr skips through DictationSequencer in general mode', () {
     final jsonStr = File('assets/words_phonemes.json').readAsStringSync();
     final repo = QuranRepository()..loadJsonString(jsonStr);

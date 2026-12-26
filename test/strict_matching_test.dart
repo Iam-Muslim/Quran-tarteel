@@ -44,6 +44,38 @@ void main() {
         asrAcoustics: asrAcoustics,
       );
 
+  test('strict stays strict when a policy turns lookback off', () {
+    const lookbackOff = MatchingPolicy(maxLookbackWords: 0);
+    const config = TrackerConfig(
+      matchingStrictness: MatchingStrictness.strict,
+      policy: lookbackOff,
+    );
+    expect(
+      config.policy,
+      const MatchingPolicy(
+        maxConsonantEdits: 0,
+        maxVowelEdits: 0,
+        maxTotalCost: 0,
+        maxLookbackWords: 0,
+      ),
+    );
+    // A wrong vowel, which `general` forgives.
+    final matcher = QuranDictationMatcher();
+    const general = TrackerConfig(policy: lookbackOff);
+    expect(general.policy, lookbackOff);
+    expect(match(matcher, 'مuسلiمuuن', 'مuسلaمuuن', config: general), isNotNull);
+    expect(match(matcher, 'مuسلiمuuن', 'مuسلaمuuن', config: config), isNull);
+    // Changing the mode later keeps the lookback setting.
+    expect(
+      general.copyWith(matchingStrictness: MatchingStrictness.strict).policy,
+      config.policy,
+    );
+    expect(
+      config.copyWith(matchingStrictness: MatchingStrictness.general).policy,
+      lookbackOff,
+    );
+  });
+
   group('Strict mode: zero false positives on targeted confusables', () {
     final matcher = QuranDictationMatcher();
 
@@ -540,6 +572,38 @@ void main() {
             reason: 'Char-by-char incomplete in Surah $s',
           );
         }
+      }
+    });
+
+    test('a right word at a stop stays green after a misread word', () {
+      const words = ['مaaلiكi', 'يaومi', 'دiiنi', 'ءiيaaكa', 'نaعبuدu'];
+      List<bool> greens(
+        String atStop, {
+        String next = 'ءiيaaكa',
+        bool speech = false,
+      }) {
+        final h = SequencerHarness.fromWords(words, config: strictConfig);
+        // "يوم" is misread, then the reader stops after the next word.
+        final heard = 'مaaلiكiيaونi$atStop';
+        h.feed(heard);
+        h.feed(heard, isNewSegment: false, speech: speech);
+        h.feed('$heard$nextنaعبuدu', isNewSegment: false);
+        return [
+          for (int i = 0; i < words.length; i++)
+            h.latestVerdicts[i] == WordEvaluationVerdict.correct,
+        ];
+      }
+
+      const right = [true, false, true, true, true];
+      const wrong = [true, false, false, true, true];
+      // The last vowel may be dropped at the stop, and only there.
+      expect(greens('دiiن'), right);
+      expect(greens('دiiن', speech: true), wrong);
+      // A letter added to the word after the stop does not change it.
+      expect(greens('دiiن', next: 'مaءiيaaكa'), right);
+      // Another letter, vowel or length, or a letter more or less, stays red.
+      for (final said in ['دiiم', 'ضiiن', 'دaaن', 'دiن', 'دiiنa', 'دiiنم', 'دii']) {
+        expect(greens(said), wrong, reason: said);
       }
     });
 

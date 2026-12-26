@@ -1,79 +1,30 @@
-# `quran_tarteel` Documentation
+# Guides
 
-`quran_tarteel` (`2.0.0`) provides pure-Dart Quran alignment, deterministic Tajweed verification, active-track auto-reanchor, and phonetic voice search around `quranlab_tajweedformer` (`^4.2.2`).
+New here? Do the [quick start](../README.md#quick-start) first; it is one class to copy.
 
-## Guides
-
-| Guide | Covers |
+| I want to... | Read |
 | :--- | :--- |
-| [AI_INTEGRATION_GUIDE.md](AI_INTEGRATION_GUIDE.md) | Production DO/DON'T invariants, buffer/epoch discipline, cue muting, DSP switching, and 3-file host-app layout. |
-| [API_GUIDE.md](API_GUIDE.md) | Integration modes (`model.listen()`, existing SDK, raw PCM, pure `scoring.dart`), `QuranScorer` controls, exact `MatchingPolicy` defaults, errors, and SDK download/fallback handling. |
-| [TAJWEED_RULES_AND_GRADING.md](TAJWEED_RULES_AND_GRADING.md) | `words_phonemes.json` rule taxonomy (`1..11`), `RecitationSpeed` duration tables, `SpanDurationCalculator`, Qalqalah burst scoring, late errors (`revision`), `TajweedConfig`, and `ReciterError`. |
-| [SKIPPED_AND_MISMATCH_HANDLING.md](SKIPPED_AND_MISMATCH_HANDLING.md) | Red-word `SkipReason` (`skipped` vs `mismatch`), raw tj3 `cleanAsr` mapping patterns, multi-word skips, and choosing `MatchingStrictness.strict` vs `general`. |
-| [VOICE_SEARCH_AND_REANCHOR.md](VOICE_SEARCH_AND_REANCHOR.md) | `VoiceSearchController` (`ayahFilter`, `minLength`, `ignorePrefixes`), local lookback, and `AutoReanchorFinder` active-track stall recovery. |
-| [HANDS_FREE_PAGE_REANCHOR.md](HANDS_FREE_PAGE_REANCHOR.md) | Host-app blueprint for page-scoped hands-free Mushaf tracking and multi-epoch `QuranScorer` handoff. |
+| see every class, method, event and setting | [API guide](API_GUIDE.md) |
+| show red words well | [Red words](SKIPPED_AND_MISMATCH_HANDLING.md) |
+| show Tajweed mistakes, choose the checks | [Tajweed](TAJWEED_RULES_AND_GRADING.md) |
+| search by voice, or follow a reader who jumps | [Voice search and jumps](VOICE_SEARCH_AND_REANCHOR.md) |
+| start on the open page without choosing an ayah | [Hands-free start](HANDS_FREE_PAGE_REANCHOR.md) |
+| make a finished app solid | [App checklist](AI_INTEGRATION_GUIDE.md) |
 
-AI discovery files at repo root: [`../llms.txt`](../llms.txt), [`../AGENTS.md`](../AGENTS.md), and [`../skills/quran-tarteel-integration/SKILL.md`](../skills/quran-tarteel-integration/SKILL.md).
-
-## Data Flow
+## How it fits together
 
 ```text
-Microphone / PCM Stream
-  ├─ Mobile/Web mic: model.listen(...)
-  ├─ Desktop (record): TajweedRecorder().start(model)
-  └─ Custom / Raw PCM: RecordConfig(DSP off) ──► pumpPcm16 ──► session.pushInt16(Int16List)
-                         │
-                         ▼
-            quranlab_tajweedformer SDK
-   (TajweedClient ──► TajweedModel ──► TajweedSession)
-                         │
-         ┌───────────────┴───────────────┐
-         │ Voice Search / ASR Only       │ Full Recitation Scoring
-         ▼                               ▼
-TajweedTakeDecoder              TajweedSessionBinder
- (TranscriptionResult)                   │
-         │                               ▼
-         ▼                          QuranScorer
-VoiceSearchController        (Token Expansion)
-(PhoneticSearch Worker)                  │
- ──► VoiceSearchResult                   ▼
-                              PhonemeAlignmentIsolate
-                           ┌─────────────┴─────────────┐
-                           ▼                           ▼
-                  DictationSequencer            TajweedEngine
-             (DP Word Match + Lookahead    (Blank Attribution +
-              + Lookback + AutoReanchor)     Qalqalah / Duration)
-                           │                           │
-                           └─────────────┬─────────────┘
-                                         ▼
-     RecitationEvent (WordPlacementEvent / WordVerdictEvent / AyahCompletedEvent / TrackCompletedEvent / AutoReanchorEvent)
+microphone ─► QuranLab SDK (TajweedClient ► TajweedModel ► TajweedSession)
+                                  │ sounds, a few times a second
+              ┌───────────────────┴───────────────────┐
+              ▼                                       ▼
+    TajweedSessionBinder                     TajweedTakeDecoder
+              ▼                                       ▼
+         QuranScorer                        VoiceSearchController
+              ▼                                       ▼
+  onEvent: words, ayahs, jumps            onSearchResult: which ayah
 ```
 
-## Module Layout (`lib/`)
+The comparison and the search run in the background, so your screen stays smooth. On the web they run in the page itself.
 
-```text
-lib/
-├── quran_tarteel.dart                # Full entrypoint: re-exports quranlab_tajweedformer + scoring.dart + TajweedTakeDecoder + TajweedSessionBinder
-├── scoring.dart                      # Pure scoring entrypoint: QuranScorer + exported config/core/reference/search/tajweed types
-└── src/
-    ├── calibration.dart              # CalibrationProfile parser for model.calibration JSON
-    ├── config.dart                   # RecitationSpeed, TajweedConfig, MatchingStrictness, MatchingPolicy, ReanchorPolicy, TrackerConfig
-    ├── core_types.dart               # WordEvaluationVerdict, SkipReason, QuranWordKey, QuranTarteelException, PhoneticSymbols, TokenNeuralAcoustics, TranscriptionResult
-    ├── sdk_bridge.dart               # TajweedTakeDecoder
-    ├── reference/
-    │   ├── quran_repository.dart     # In-memory Surah/Ayah cache & QuranTrack builder
-    │   └── words_phonemes_loader.dart # Strict words_phonemes.json parser, WordTajweedRule, ComposedWord, QuranVerse
-    ├── dictation/
-    │   ├── auto_reanchor.dart        # AutoReanchorFinder (active-track fuzzy scan + Mutashabihat guard)
-    │   ├── sequencer.dart            # DictationSequencer (direct commit, lookahead, lookback, SkipReason, auto-reanchor, revision-2 for undecided Tajweed checks)
-    │   ├── word_matcher.dart         # DP QuranDictationMatcher (free leading skip, altProbs rescue, trailingVowel check), VariantWordMatcher
-    │   ├── worker.dart               # RecitationEvent hierarchy, WordVerdictEvent.skipReason, PhonemeAlignmentIsolate
-    │   └── worker_transport_{io,web}.dart
-    ├── search/
-    │   ├── fuzzy_matcher.dart        # 64-bit Myers bit-parallel + DP fallback near-matcher
-    │   ├── search_transport_{io,web}.dart
-    │   └── voice_search.dart         # PhoneticSearch index + VoiceSearchController
-    └── tajweed/
-        ├── tajweed_engine.dart       # SpanDurationCalculator, TajweedEngine
-        └── tajweed_types.dart        # TajweedRuleType (1..11), AcousticThreshold tables, TajweedRule hierarchy, ReciterError
-```
+For work on the package itself, see [AGENTS.md](../AGENTS.md).

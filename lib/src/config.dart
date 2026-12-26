@@ -125,8 +125,8 @@ class TajweedConfig {
 ///   Balanced edit tolerance.
 /// - [strict]: Best for **professional or slow recitation**, or when **grading
 ///   each word strictly**. Requires exact consonants and vowels
-///   (`maxConsonantEdits: 0`, `maxVowelEdits: 0`), with no leading consonant
-///   skip or trailing vowel truncation.
+///   (`maxConsonantEdits: 0`, `maxVowelEdits: 0`). Only the last short vowel
+///   may be dropped, when the reader stops.
 ///
 /// Note: Keep [MatchingStrictness] separate from [RecitationSpeed] (`slow`,
 /// `normal`, `fast`), which controls Tajweed harakat duration thresholds.
@@ -147,8 +147,8 @@ class MatchingPolicy {
   /// Set to `0` to disable forward lookahead skipping.
   final int maxLookaheadWords;
 
-  /// Maximum words to look back for local lookback (requires a 2-word pair
-  /// `(w, w+1)` and prefers forward matches inside the same scope).
+  /// Maximum words to look back for local lookback (needs about six
+  /// consonants in a row that fit, and prefers forward matches in scope).
   ///
   /// Recommended: set to `0` (disabled) for predictable forward-only tracking
   /// without automatic backward jumps or cleared highlights.
@@ -310,8 +310,26 @@ class TrackerConfig {
     this.enableDebugLogs = false,
   }) : _policy = policy;
 
-  MatchingPolicy get policy =>
-      _policy ?? MatchingPolicy.fromStrictness(matchingStrictness);
+  /// The limits in use: the `policy` that was passed, or else the preset of
+  /// [matchingStrictness]. `strict` never allows a wrong letter or vowel,
+  /// whatever the passed policy says; the rest of it still counts.
+  MatchingPolicy get policy {
+    final own = _policy;
+    if (own == null) return MatchingPolicy.fromStrictness(matchingStrictness);
+    if (matchingStrictness != MatchingStrictness.strict) return own;
+    return MatchingPolicy(
+      maxConsonantEdits: 0,
+      maxVowelEdits: 0,
+      maxLookaheadWords: own.maxLookaheadWords,
+      maxLookbackWords: own.maxLookbackWords,
+      lookbackTargetVerdicts: own.lookbackTargetVerdicts,
+      vowelEditCost: own.vowelEditCost,
+      vowelSubCost: own.vowelSubCost,
+      longToShortCost: own.longToShortCost,
+      consonantEditCost: own.consonantEditCost,
+      maxTotalCost: 0.0,
+    );
+  }
 
   /// Default balanced preset for **normal, everyday recitation**.
   factory TrackerConfig.general({

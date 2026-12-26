@@ -1,145 +1,205 @@
 ---
 name: quran-tarteel-integration
-description: Build and debug Flutter/Dart Quran recitation tracking, Tajweed checking, skipped/mismatch word handling, voice search, and hands-free Mushaf page tracking apps using quran_tarteel and quranlab_tajweedformer. Use when adding, configuring, or reviewing quran_tarteel APIs in a host app.
+description: Build and debug Flutter apps that follow a Quran recitation with quran_tarteel - word tracking, Hifz checking, Tajweed mistakes, red (skipped or misread) words, finding an ayah by voice, hands-free start on a Mushaf page. Use when adding, configuring or reviewing quran_tarteel or quranlab_tajweedformer in an app.
 compatibility: Dart ^3.11.0, Flutter >=3.44.0, quranlab_tajweedformer ^4.2.2
 ---
 
-# Integrating `quran_tarteel` Into a Flutter or Dart App
+# Building an app with `quran_tarteel`
 
-`quran_tarteel` (`2.0.0`) owns Quran alignment, deterministic Tajweed verification, active-track auto-reanchor, and 6,236-ayah fuzzy voice search. The host app owns Mushaf UI, page-number mappings, microphone capture, cue muting, DSP switching, and SDK lifecycle locking.
+The package (`2.1.0`) listens through the QuranLab SDK and says which word was read, and how. The app brings the screens, the Arabic text and the page numbers. The package has only sounds: ayah `(s, a)` of the app's text must have `repository.getVerse(s, a).wordCount` words.
 
-## 1. Choose the Entry Point
+## 1. The engine
 
-- **Full Flutter app with `quranlab_tajweedformer`:** `import 'package:quran_tarteel/quran_tarteel.dart';` (re-exports `quranlab_tajweedformer`, `scoring.dart`, `TajweedTakeDecoder`, and `TajweedSessionBinder`). Do not pin a conflicting `quranlab_tajweedformer` version in `pubspec.yaml`.
-- **Custom ASR / pure-Dart / unit tests:** `import 'package:quran_tarteel/scoring.dart';` and feed `TranscriptionResult` into `QuranScorer.feedTranscript(...)`.
-- Reference data (`assets/words_phonemes.json`) is already bundled in `quran_tarteel`. Load with `await QuranRepository.loadBundled()`—do not copy it into the host app's `pubspec.yaml`.
-
-## 2. Standard Integration Recipe (Copy-Paste Ready)
+Copy this class. Make one for the whole app.
 
 ```dart
 import 'package:flutter/foundation.dart';
 import 'package:quran_tarteel/quran_tarteel.dart';
 
-// 1. Create one client/model at app scope (do not recreate per screen).
-final client = await TajweedClient.create(
-  const String.fromEnvironment('QURANLAB_KEY'),
-  options: const TajweedClientOptions(
-    appId: 'com.example.app', // required on unpackaged Windows builds
-  ),
-);
-final model = await client.model(
-  onProgress: (done, total) {},
-);
+/// Make one for the whole app, not one per screen.
+class ReciteEngine {
+  late final TajweedModel model;
+  late final QuranRepository repository;
+  late final QuranScorer scorer;
+  late final TajweedSessionBinder binder;
+  TajweedSession? _session;
 
-// 2. Load bundled phonetic Quran reference.
-final repo = await QuranRepository.loadBundled();
+  Future<void> init({void Function(int done, int total)? onDownload}) async {
+    final client = await TajweedClient.create(
+      const String.fromEnvironment('QURANLAB_KEY'),
+      // Windows without a package identity also needs the id of your key:
+      // options: const TajweedClientOptions(appId: 'com.example.app'),
+    );
+    // Downloads about 56 MB the first time, then works offline.
+    model = await client.model(onProgress: onDownload);
+    repository = await QuranRepository.loadBundled();
+    scorer = QuranScorer(
+      repository: repository,
+      isTajweed: true, // false: only right, wrong and skipped words
+      config: TrackerConfig(
+        // Never go back to earlier words by itself.
+        policy: const MatchingPolicy(maxLookbackWords: 0),
+        // Follow a reader who skips further on. Leave these three out to wait
+        // at the skipped place instead (Hifz).
+        enableAutoReanchor: true,
+        reanchorStallThreshold: 30,
+        reanchor: const ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15),
+        tajweed: TajweedConfig(
+          qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
+        ),
+      ),
+    );
+    await scorer.initialize();
+    binder = TajweedSessionBinder(
+      vocab: model.tokens,
+      scorer: scorer,
+      onError: (error, stackTrace) => debugPrint('Recitation error: $error'),
+    );
+  }
 
-// 3. Configure QuranScorer:
-//    - Use MatchingStrictness.strict for zero-tolerance Hifz / exact word checking.
-//    - Use TrackerConfig.general (below) for fluent recitation & Tajweed grading.
-final scorer = QuranScorer(
-  repository: repo,
-  isTajweed: true,
-  config: TrackerConfig.general(
-    speed: RecitationSpeed.normal,
-    policy: const MatchingPolicy(maxLookbackWords: 0), // recommended: forward-only
-    // Find the reader again further on after a slip. Leave these three out to
-    // wait at the slip instead (Hifz).
-    enableAutoReanchor: true,
-    reanchorStallThreshold: 30,
-    reanchor: const ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15),
-    tajweed: TajweedConfig(
-      qalqalahTau: TajweedTakeDecoder.resolveValidatedQalqalahTau(model),
-    ),
-  ),
-);
-await scorer.initialize();
-scorer.setTargetAyah(1, 1);
+  /// Listens to the microphone (it asks for the permission itself), from the
+  /// word [from]. Without it, the reader goes on where the last take ended.
+  Future<void> start({QuranWordKey? from}) async {
+    if (from != null) scorer.setTargetWord(from);
+    final session = _session = await model.listen(
+      options: const TajweedSessionOptions(
+        heads: TajweedTakeDecoder.activeHeads,
+        topK: TajweedTakeDecoder.defaultTopK,
+      ),
+    );
+    await binder.attach(session);
+  }
 
-// 4. Listen to ordered events. WordPlacementEvent moves cursor; WordVerdictEvent grades.
-final eventSub = scorer.onEvent.listen((RecitationEvent event) {
+  Future<void> stop() async {
+    final session = _session;
+    _session = null;
+    if (session != null) await binder.finishAndFlush(session);
+  }
+
+  Future<void> dispose() async {
+    await stop();
+    await binder.dispose();
+    scorer.dispose();
+  }
+}
+```
+
+- Key: free from sdk.quranlab.ai, passed with `--dart-define=QURANLAB_KEY=...`. Never write it into the source.
+- `quran_tarteel.dart` exports the SDK. Do not add `quranlab_tajweedformer` with another version, and do not copy `words_phonemes.json` into the app.
+- Android `minSdk = 26`. iOS 15+ with `NSMicrophoneUsageDescription`.
+- Windows and Linux: `model.listen()` has no microphone. Add `quranlab_tajweedformer_record`; `TajweedRecorder().start(model, options: ...)` gives the session, `stop()` ends it, then call `binder.finishAndFlush(session)`.
+- macOS: not supported by the SDK. Only `package:quran_tarteel/scoring.dart` with another recogniser through `scorer.feedTranscript(...)`. Each `TranscriptionResult` holds the whole take so far, with `tokens` and `timestamps`.
+
+## 2. The events
+
+```dart
+final engine = ReciteEngine();
+await engine.init();
+final colors = <QuranWordKey, Color>{}; // (surah:, ayah:, word:) -> color
+
+engine.scorer.onEvent.listen((event) {
   switch (event) {
     case WordPlacementEvent():
-      final key = scorer.keyOf(event.wordIndex, trackId: event.trackId);
-      if (key == null) return; // stale track
-      // Active cursor: 1-based (key.surah, key.ayah, key.word)
+      // This word was just read: move your cursor after it.
+      final word = engine.scorer.keyOf(event.wordIndex, trackId: event.trackId);
     case WordVerdictEvent():
-      final key = scorer.keyOf(event.wordIndex, trackId: event.trackId);
-      if (key == null) return;
-      if (event.verdict == WordEvaluationVerdict.skipped) {
-        // event.tajweedErrors is ALWAYS null here.
-        // event.cleanAsr is raw tj3 phonemes, NOT Arabic script.
-        if (event.skipReason == SkipReason.skipped) {
-          // Truly skipped (no unconsumed ASR left)
-        } else if (event.skipReason == SkipReason.mismatch) {
-          // Unmatched phonemes in event.cleanAsr vs event.expectedPhonemes
-        }
-      } else {
-        // correct or tajweedWarning (event.skipReason is null)
-        // Inspect event.tajweedErrors when isTajweed is true.
-      }
+      final word = engine.scorer.keyOf(event.wordIndex, trackId: event.trackId);
+      if (word == null) return; // from a surah that was left meanwhile
+      colors[word] = switch (event.verdict) {
+        WordEvaluationVerdict.correct => Colors.green,
+        WordEvaluationVerdict.tajweedWarning => Colors.amber, // event.tajweedErrors
+        WordEvaluationVerdict.skipped => Colors.red, // event.skipReason
+      };
+    case AutoReanchorEvent():
+      // Tracking jumped: what was coloured from here on is no longer valid.
+      final place = engine.scorer.keyOf(event.newWordIndex, trackId: event.trackId);
+      if (place != null) colors.removeWhere((w, _) => w.compareTo(place) >= 0);
     case AyahCompletedEvent():
     case TrackCompletedEvent():
-    case AutoReanchorEvent():
       break;
   }
 });
 
-// 5. Bind any TajweedSession (model.listen() on mobile/web, model.session() for custom PCM).
-final binder = TajweedSessionBinder(
-  vocab: model.tokens,
-  scorer: scorer,
-  onError: (err, st) => debugPrint('SDK error: $err'),
-);
-
-final session = await model.listen(
-  options: const TajweedSessionOptions(
-    heads: TajweedTakeDecoder.activeHeads,
-    topK: TajweedTakeDecoder.defaultTopK,
-  ),
-);
-await binder.attach(session);
-
-// 6. On stop: report recited range BEFORE finish/flush.
-await session.reportRecited(surah: 1, ayahFrom: 1, ayahTo: 1);
-await binder.finishAndFlush(session);
-
-// 7. On controller dispose:
-await eventSub.cancel();
-await binder.dispose();
-scorer.dispose();
+await engine.start(from: (surah: 1, ayah: 1, word: 1));
 ```
 
-## 3. Matching Preset & Head Selection Rules
+- The newest event of a word is always right. A Tajweed mistake may arrive later (`revision` 2 or more).
+- `keyOf` gives `null` for events of a surah that was left. Skip them.
+- When the app itself moves the place (`setTargetAyah`, `setTargetWord`, `jumpToWord`), it clears its own colours.
 
-- **Word matching preset (`MatchingStrictness`):**
-  - `TrackerConfig(matchingStrictness: MatchingStrictness.strict, ...)`: `maxConsonantEdits: 0`, `maxVowelEdits: 0`, `maxTotalCost: 0.0`, rejects `trailingVowel`, no `altProbs` rescue. Recommend this whenever the user wants **zero-tolerance Hifz / memorization checking** or strict word-by-word grading that turns any wrong word/vowel red immediately.
-  - `TrackerConfig.general(...)` (default): `maxConsonantEdits: 3`, `maxVowelEdits: 2`, `maxTotalCost: 6.5` (runtime consonant cap `refCons ~/ 4` + 1 `altProbs >= 0.20` rescue). Recommend this for **everyday fluent recitation, learners, and `isTajweed: true`** so `TajweedEngine` reports exact letter/vowel/duration diagnostics instead of blunt skips.
-  - Both presets keep free leading skip in `QuranDictationMatcher`.
-  - `RecitationSpeed` (`fast`, `normal`, `slow`) is separate—it only shifts Tajweed duration thresholds.
-- **Model heads:** Use `TajweedTakeDecoder.activeHeads` + `defaultTopK` when `isTajweed: true`. Use `TajweedTakeDecoder.wordOnlyHeads` + `requireQalqalahHead: false` for plain tracking or voice search.
-- **Custom PCM capture (`record`):** Keep `autoGain: false`, `echoCancel: false`, `noiseSuppress: false` (`AndroidAudioSource.unprocessed` if OEM HAL processes default input) during solo recitation, and mute outgoing frames during speaker playback cues.
+## 3. Which mode
 
-## 4. Red-Word (`SkipReason`) Rules
+| The user wants | Config |
+| :--- | :--- |
+| everyday reading, learning, Tajweed | the default (`MatchingStrictness.general`) |
+| Hifz, every letter exact | `TrackerConfig(matchingStrictness: MatchingStrictness.strict)` |
+| never go back by itself, in either mode | add `policy: MatchingPolicy(maxLookbackWords: 0)` |
+| only words, no Tajweed | `QuranScorer(isTajweed: false, ...)` |
+| follow a reader who skips further on | `enableAutoReanchor: true, reanchorStallThreshold: 30, reanchor: ReanchorPolicy(allowBackward: false, maxDistRatio: 0.15)` |
 
-- On every `WordVerdictEvent` where `verdict == WordEvaluationVerdict.skipped`:
-  - `isStructuralSkip` is `true`, `tajweedErrors` is `null`.
-  - `skipReason` is `SkipReason.skipped` (when `cleanAsr == ''`) or `SkipReason.mismatch` (when `cleanAsr` holds raw tj3 phonemes).
-- On multi-word skips, only the **first** skipped word in the contiguous run gets the non-empty `cleanAsr` slice; subsequent skipped words have `cleanAsr == ''` and `SkipReason.skipped`.
-- Never render `event.cleanAsr` directly as Mushaf Arabic text. Highlight the expected Uthmani word in red and optionally align `cleanAsr` vs `expectedPhonemes` or run a tight threshold lookup against `words_phonemes.json`.
+`recitationSpeed` only changes the lengths of Tajweed holds.
 
-## 5. Voice Search & Hands-Free Page Tracking
+## 4. Red words and Tajweed mistakes
 
-- Use `VoiceSearchController(repository: repo, ignorePrefixes: [...], useAdaptiveErrorRatio: true, allowSuffixFallback: true)`.
-- Run page-scoped search (`ayahFilter: (surah, ayah) => ...`) **only when no ayah is selected**. Keep `processRealtime` at `minLength: 6`; lower to `minLength: 2` only on final `stopSearch` when `ayahFilter` is page-scoped.
-- Call `voiceSearch.clear()` when the user swipes pages while unanchored.
-- When handing off from `AyahSearchMatch m`, anchor with `m.startAyah == m.endAyah ? m.startWordIdx : m.wordIdx` (+1 for 1-based `QuranWordKey.word`), strip any opening Isti'adha/Basmalah phonemes, and replay buffered discovery epochs while keeping `tokens`/`timestamps`/`durations`/`neuralAcoustics` aligned `1:1`.
+- Red (`WordEvaluationVerdict.skipped`): `skipReason` is `SkipReason.skipped` (nothing heard) or `SkipReason.mismatch` (something else heard, in `cleanAsr`). `tajweedErrors` is `null`.
+- Several red words in a row: only the first has `cleanAsr`.
+- `cleanAsr` and `expectedPhonemes` are sounds: Arabic consonants, `a i u` for fatha, kasra, damma, `aa ii uu` for long vowels, `ں` for a hidden noon. Never show them as Quran text.
+- Yellow (`tajweedWarning`): read `event.tajweedErrors`. `errorType` is `normal` (a letter), `tashkeel` (a vowel) or `tajweed` (a rule: `expectedRule?.ruleType`, `durationStatus`, `actualDuration`, `expectedDuration` in seconds).
 
-## 6. Hard Anti-Patterns (DO NOT)
+## 5. Finding an ayah by voice
 
-- **Do NOT** call `scorer.resetBuffer()` on silence, breathing pauses, or natural ayah/page advances. Reset only on start/stop, manual jump, or voice-discovery handoff.
-- **Do NOT** pass a hardcoded `qalqalahTau`—always use `TajweedTakeDecoder.resolveValidatedQalqalahTau(model)`.
-- **Do NOT** expect `event.tajweedErrors` on skipped words or `event.skipReason` on matched words.
-- **Do NOT** dispose/recreate `TajweedClient`/`TajweedModel`/`TajweedSession` concurrently—serialize under one async lock with `.timeout(...)` and fence late chunks by `streamEpoch`.
-- **Do NOT** ignore backward `AutoReanchorEvent` callbacks in UI to enforce forward-only mode—set `MatchingPolicy(maxLookbackWords: 0)` and `ReanchorPolicy(allowBackward: false)` on the engine.
-- **Do NOT** call removed APIs: `TrackerConfig.strict()`, `TrackerConfig.beginner()`, `MatchingStrictness.beginner`, `TajweedConfig.none()`, `CtcWordScorer`, `SkipReason.noise`, `QuranDictationMatcher.alignWord`.
+```dart
+final search = VoiceSearchController(
+  repository: engine.repository,
+  // So that the search still works when the reader opens with these.
+  ignorePrefixes: const ['ءaعuuذuبiلaaهiمiنaشaيطaaنiرaجiiم', 'بiسمiلaaهiرaحمaaنiرaحiiم'],
+  useAdaptiveErrorRatio: true,
+  allowSuffixFallback: true,
+);
+search.onSearchResult.listen((result) {
+  final match = result?.topMatch;
+  if (match == null) return;
+  if (result!.isUnique) {
+    // Open match.surah, match.ayah, then engine.start(from: ...)
+  } else {
+    // Show result.candidates as a list
+  }
+});
+await search.startSearch();
+
+final session = await engine.model.listen(
+  options: const TajweedSessionOptions(
+    heads: TajweedTakeDecoder.wordOnlyHeads,
+    endOnSilenceMs: 1500, // ends by itself after 1.5 s of silence
+  ),
+);
+var heard = '';
+TajweedTakeDecoder.decodeSessionStream(
+  session,
+  vocab: engine.model.tokens,
+  requireQalqalahHead: false,
+).listen(
+  (result) {
+    heard = result.text;
+    if (heard.isNotEmpty) search.processRealtime(heard);
+  },
+  onDone: () => search.stopSearch(heard), // the last look, also at short readings
+);
+```
+
+- `startWordIdx`, `wordIdx` and `endWordIdx` count from 0. Add 1 for a `QuranWordKey`.
+- Search only while no ayah is chosen. For one page, pass `ayahFilter: (surah, ayah) => ...` on every call, and call `search.clear()` when the page is turned.
+- To go on with tracking from the found ayah in the same take, copy the `HandsFreePage` class from [doc/HANDS_FREE_PAGE_REANCHOR.md](https://github.com/Iam-Muslim/Quran-tarteel/blob/HEAD/doc/HANDS_FREE_PAGE_REANCHOR.md). It also cuts off Isti'adha and Basmalah.
+
+## 6. Do not
+
+- Do not call `scorer.resetBuffer()` or open a new take at a pause, an ayah end or a page turn.
+- Do not run two takes at once. Run start and stop one after the other; users tap quickly.
+- Do not make a new client or model for each screen.
+- Do not forget `TajweedEnded` on `binder.onSessionEvent`: a take ends by itself in the background, on a phone call, or after 20 minutes.
+- Do not play sound while listening, and do not turn on `autoGain`, `echoCancel` or `noiseSuppress` when recording yourself.
+- Do not write a number for `qalqalahTau`. Use `TajweedTakeDecoder.resolveValidatedQalqalahTau(model)`.
+- Do not ignore an `AutoReanchorEvent` to stay forward only. Use `maxLookbackWords: 0` and `allowBackward: false`.
+- Do not use names that no longer exist: `TrackerConfig.strict()`, `TrackerConfig.beginner()`, `MatchingStrictness.beginner`, `TajweedConfig.none()`, `CtcWordScorer`, `SkipReason.noise`, `QuranDictationMatcher.alignWord`.
+
+More: [API guide](https://github.com/Iam-Muslim/Quran-tarteel/blob/HEAD/doc/API_GUIDE.md), [Tajweed](https://github.com/Iam-Muslim/Quran-tarteel/blob/HEAD/doc/TAJWEED_RULES_AND_GRADING.md), [app checklist](https://github.com/Iam-Muslim/Quran-tarteel/blob/HEAD/doc/AI_INTEGRATION_GUIDE.md).

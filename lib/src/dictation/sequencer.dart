@@ -17,6 +17,10 @@ class DictationSequencer {
   static const int _slidingWindowCushion = 20;
   static const int _slidingWindowTrimBatch = 20;
 
+  /// Consonants that must match in a row before tracking goes back: two short
+  /// words are found by chance in what is read next.
+  static const int _minLookbackCons = 6;
+
   final void Function(IsolateEvent event) onEvent;
 
   int trackId = 0;
@@ -60,6 +64,8 @@ class DictationSequencer {
 
   /// The last token heard before each silent chunk.
   final Set<int> _silentAfter = {};
+  // Where the text ended when speech stopped.
+  final Set<int> _stops = {};
 
   final QuranDictationMatcher _matcher = QuranDictationMatcher();
   TrackerConfig config = const TrackerConfig();
@@ -260,6 +266,7 @@ class DictationSequencer {
     _resetReanchorAttempt();
     _speech = _stopped = false;
     _silentAfter.clear();
+    _stops.clear();
   }
 
   Map<int, int> _invalidateFrom(int fromWordIndex) {
@@ -370,7 +377,10 @@ class DictationSequencer {
       currentSegmentTokenStarts = cmd.tokenStarts ?? [];
       currentSegmentTokenEnds = cmd.tokenEnds ?? [];
     }
-    if (!_speech) _silentAfter.add(currentSegmentTokenEnds.length - 1);
+    if (!_speech) {
+      _silentAfter.add(currentSegmentTokenEnds.length - 1);
+      _stops.add(_trimmedOffset + currentSegmentAsrText.length);
+    }
     _regradeUndecided();
     _processSequence();
     _logSpeech(prevSpeech);
@@ -396,11 +406,14 @@ class DictationSequencer {
     }
   }
 
+  /// With [gapEnd], the word is looked for only before the word found there.
   VariantMatchResult? _matchWordSlice(
     int wordIndex,
     int asrOffset, {
     required bool strictSkip,
+    int? gapEnd,
   }) {
+    final bool inGap = gapEnd != null;
     final range = _wordRefRange(wordIndex);
     return VariantWordMatcher.matchWithForms(
       matcher: _matcher,
@@ -409,15 +422,16 @@ class DictationSequencer {
       config: config,
       isTajweed: _isTajweedActive,
       wordIndex: wordIndex,
-      asrText: currentSegmentAsrText,
+      asrText: currentSegmentAsrText.substring(0, gapEnd),
       asrTimestamps: currentSegmentTimestamps,
       asrAcoustics: currentSegmentNeuralAcoustics,
       refStart: range.start,
       refEnd: range.end,
       asrOffset: asrOffset,
       strictSkip: strictSkip,
-      isFinal: _stopped,
-      speech: _speech,
+      isFinal: inGap || _stopped,
+      speech: !inGap && _speech,
+      inGap: inGap,
     );
   }
 
@@ -580,24 +594,46 @@ class DictationSequencer {
     required VariantMatchResult anchorMatch,
     required String? skip0RejectReason,
   }) {
-    final String skippedSlice = gapEnd > gapStart
-        ? currentSegmentAsrText.substring(gapStart, gapEnd)
-        : '';
+    int from = gapStart;
+    String skippedSlice = currentSegmentAsrText.substring(from, gapEnd);
     for (int w = startWord; w < anchorWord; w++) {
+      // The words around the gap are known now: what was heard in it is matched
+      // once more, so that one bad word does not turn the next one red too.
+      // Exact matching only takes a word that ends where the reader stopped.
+      VariantMatchResult? heard;
+      for (final int end in config.policy.maxConsonantEdits > 0
+          ? [gapEnd]
+          : _stops.map((s) => s - _trimmedOffset)) {
+        if (heard != null || end <= from || end > gapEnd) continue;
+        heard = _matchWordSlice(w, from, strictSkip: false, gapEnd: end);
+        if (config.policy.maxConsonantEdits == 0 &&
+            heard?.result.tokensConsumed != end - from) {
+          heard = null;
+        }
+      }
+      if (heard != null) {
+        _commitGreenAtAnchor(w, from, heard);
+        from += heard.result.tokensConsumed;
+        skippedSlice = currentSegmentAsrText.substring(from, gapEnd);
+        continue;
+      }
       _commitSkipped(
         w,
         matchedWordIndex: anchorWord,
         matchedAsr: anchorMatch.result.cleanAsr,
-        asrSkipped: w == startWord ? skippedSlice : '',
+        asrSkipped: skippedSlice,
         rejectReason: w == startWord ? skip0RejectReason : null,
       );
+      skippedSlice = '';
     }
     _commitGreenAtAnchor(anchorWord, gapStart, anchorMatch);
     asrCharAnchor = gapStart + anchorMatch.result.tokensConsumed;
     targetWordCursor = anchorWord + 1;
   }
 
-  bool _confirmChainAfter(int w, int nextAsrOffset) {
+  /// Whether the next word follows [w] at once, and further words too until
+  /// [minCons] consonants are heard or the reader stops.
+  bool _confirmChainAfter(int w, int nextAsrOffset, [int minCons = 0]) {
     final int checkWord = w + 1;
     if (checkWord >= _wordCount || nextAsrOffset >= currentSegmentAsrText.length) {
       return false;
@@ -607,12 +643,20 @@ class DictationSequencer {
       nextAsrOffset,
       strictSkip: true,
     )?.result;
-    return nextRes != null && nextRes.tokensConsumed > 0 && nextRes.matchStart <= 2;
+    if (nextRes == null || nextRes.tokensConsumed <= 0 || nextRes.matchStart > 2) {
+      return false;
+    }
+    final int end = nextAsrOffset + nextRes.tokensConsumed;
+    final int left = minCons - PhoneticSymbols.countConsonants(nextRes.cleanAsr);
+    return left <= 0 ||
+        (!_speech || _isFinal) && end >= currentSegmentAsrText.length ||
+        _confirmChainAfter(checkWord, end, left);
   }
 
   VariantMatchResult? _matchConfirmedAnchor(
     int w, {
     required bool disallowSkippedCons,
+    int minCons = 0,
   }) {
     final anchorInfo = _matchWordSlice(w, asrCharAnchor, strictSkip: true);
     final anchorRes = anchorInfo?.result;
@@ -622,7 +666,11 @@ class DictationSequencer {
     if (disallowSkippedCons && anchorRes.skippedCons > 0) return null;
 
     final int afterK = asrCharAnchor + anchorRes.tokensConsumed;
-    if (!_confirmChainAfter(w, afterK)) {
+    if (!_confirmChainAfter(
+      w,
+      afterK,
+      minCons - PhoneticSymbols.countConsonants(anchorRes.cleanAsr),
+    )) {
       return null;
     }
     return anchorInfo;
@@ -675,9 +723,27 @@ class DictationSequencer {
               canLookback && _lastJump != null);
       if (atEnd && !canLookback && !canReanchor) break;
 
-      final VariantMatchResult? m0Info = atEnd
+      VariantMatchResult? m0Info = atEnd
           ? null
           : _matchWordSlice(cursor, asrCharAnchor, strictSkip: false);
+      String? skip0RejectReason =
+          m0Info == null ? _matcher.lastRejectReason : null;
+      final m0 = m0Info?.result;
+      VariantMatchResult? waiting;
+      // A word of one or two consonants is also found inside other words: after
+      // skipped letters it counts once the next word follows, or at a stop. A
+      // jump may land up to two consonants before its word.
+      if (m0 != null &&
+          m0.skippedCons > (_lastJump?.to == cursor ? 2 : 0) &&
+          PhoneticSymbols.countConsonants(m0.cleanAsr) <= 2 &&
+          _speech &&
+          !_isFinal &&
+          cursor + 1 < wordCount &&
+          !_confirmChainAfter(cursor, asrCharAnchor + m0.tokensConsumed)) {
+        waiting = m0Info;
+        m0Info = null;
+        skip0RejectReason = 'waitingNextWord';
+      }
       final bool m0ExactCons = m0Info != null &&
           m0Info.result.consEdits == 0 &&
           m0Info.result.skippedCons == 0;
@@ -686,9 +752,6 @@ class DictationSequencer {
         _commitM0(cursor, m0Info);
         continue;
       }
-
-      final String? skip0RejectReason =
-          m0Info == null ? _matcher.lastRejectReason : null;
 
       bool committed = false;
       for (
@@ -702,25 +765,39 @@ class DictationSequencer {
           disallowSkippedCons: m0Info != null,
         );
         if (anchorInfo == null) continue;
-        // Much more was heard than the words left out: the reader is elsewhere.
-        if (anchorInfo.result.skippedCons >
-            PhoneticSymbols.countConsonants(
-                  fullPhonemes,
-                  wordBoundaries[cursor],
-                  wordBoundaries[w],
-                ) +
-                4) {
-          continue;
+        // Much more was heard than the words left out. Unless the last word was
+        // read again, an ayah was left out: that is found by a reanchor.
+        if (canReanchor &&
+            anchorInfo.result.skippedCons >
+                PhoneticSymbols.countConsonants(
+                      fullPhonemes,
+                      wordBoundaries[cursor],
+                      wordBoundaries[w],
+                    ) +
+                    4) {
+          final again = cursor == 0
+              ? null
+              : _matchWordSlice(cursor - 1, asrCharAnchor, strictSkip: true);
+          if (again == null ||
+              again.result.tokensConsumed > anchorInfo.result.matchStart) {
+            continue;
+          }
         }
 
-        _commitSkippedAndAnchor(
-          startWord: cursor,
-          anchorWord: w,
-          gapStart: asrCharAnchor,
-          gapEnd: asrCharAnchor + anchorInfo.result.matchStart,
-          anchorMatch: anchorInfo,
-          skip0RejectReason: skip0RejectReason,
-        );
+        // The short word that waited was read if a later word is heard after it.
+        if (waiting != null &&
+            anchorInfo.result.matchStart >= waiting.result.tokensConsumed) {
+          _commitM0(cursor, waiting);
+        } else {
+          _commitSkippedAndAnchor(
+            startWord: cursor,
+            anchorWord: w,
+            gapStart: asrCharAnchor,
+            gapEnd: asrCharAnchor + anchorInfo.result.matchStart,
+            anchorMatch: anchorInfo,
+            skip0RejectReason: skip0RejectReason,
+          );
+        }
         committed = true;
         _resetReanchorAttempt();
         break;
@@ -731,44 +808,47 @@ class DictationSequencer {
       bool lookedBack = false;
       if (canLookback) {
         final jump = _lastJump;
-        for (final int w in [
-          for (int back = 1; back <= maxLookbackWords && back <= cursor; back++)
-            if (lookbackTargets.contains(_committedVerdicts[cursor - back]))
-              cursor - back,
+        // The place whose first word is heard first, the nearest of equals.
+        VariantMatchResult? back;
+        int w = cursor;
+        for (final int place in [
+          for (int n = 1; n <= maxLookbackWords && n <= cursor; n++)
+            if (lookbackTargets.contains(_committedVerdicts[cursor - n]))
+              cursor - n,
           // A jump just made is undone if the reader is still where it left.
           if (jump != null &&
               jump.from < jump.to &&
               cursor - jump.to <= maxLookbackWords)
             for (
-              int back = 0;
-              back <= maxLookbackWords && back <= jump.from;
-              back++
+              int n = 0;
+              n <= maxLookbackWords && n <= jump.from;
+              n++
             )
-              jump.from - back,
+              jump.from - n,
         ]) {
           final bool strictLookback =
-              _committedVerdicts[w] == WordEvaluationVerdict.correct;
+              _committedVerdicts[place] == WordEvaluationVerdict.correct;
           final anchorInfo = _matchConfirmedAnchor(
-            w,
+            place,
             disallowSkippedCons: m0Info != null || strictLookback,
+            minCons: _minLookbackCons,
           );
-          if (anchorInfo == null) continue;
-
-          bool forwardInScope = false;
-          for (int f = maxLookaheadWords + 1;
-              f <= maxLookbackWords && cursor + f < wordCount;
-              f++) {
-            if (_matchConfirmedAnchor(
-                  cursor + f,
-                  disallowSkippedCons: true,
-                ) !=
-                null) {
-              forwardInScope = true;
-              break;
-            }
+          if (anchorInfo != null &&
+              (back == null ||
+                  anchorInfo.result.matchStart < back.result.matchStart)) {
+            back = anchorInfo;
+            w = place;
           }
-          if (forwardInScope) break;
-
+        }
+        for (int f = maxLookaheadWords + 1;
+            back != null && f <= maxLookbackWords && cursor + f < wordCount;
+            f++) {
+          if (_matchConfirmedAnchor(cursor + f, disallowSkippedCons: true) !=
+              null) {
+            back = null;
+          }
+        }
+        if (back != null) {
           final newGenerations = _invalidateFrom(w);
           _log(
             () => '↻ Lookback $cursor->$w',
@@ -778,15 +858,14 @@ class DictationSequencer {
             previousWordIndex: cursor,
             newWordIndex: w,
             editDistance: 0,
-            probeOffset: anchorInfo.result.matchStart,
+            probeOffset: back.result.matchStart,
             newGenerations: newGenerations,
           );
-          _commitM0(w, anchorInfo);
+          _commitM0(w, back);
           if (jump != null && jump.from < jump.to && w <= jump.from) {
             _lastJump = (from: jump.to, to: w);
           }
           lookedBack = true;
-          break;
         }
       }
       if (lookedBack) continue;
@@ -856,6 +935,7 @@ class DictationSequencer {
     // Where the reader was before the jump. It is kept until they have clearly
     // read on, so that a slip into a similar ayah can be undone.
     final int home = jump != null &&
+            near > 0 &&
             jump.from < jump.to &&
             targetWordCursor - jump.to <= 4 * near
         ? jump.from
@@ -874,18 +954,20 @@ class DictationSequencer {
     if (result == null) return;
 
     final int candidateOffset = asrCharAnchor + result.probeOffset;
-    // The probe may start inside a word: land on the word that starts first, not
-    // on a later repeat of the other one.
+    // The probe may start inside a word, or with words the model misheard: land
+    // on the first one that is heard, not on a later repeat of it.
     int? startOf(int w) => w < _wordCount
         ? _matchWordSlice(w, candidateOffset, strictSkip: false)
             ?.result
             .matchStart
         : null;
     int verifiedWord = result.wordIndex;
-    final int? here = startOf(verifiedWord);
+    int? here;
+    while ((here = startOf(verifiedWord)) == null) {
+      if (++verifiedWord > result.wordIndex + 3) return;
+    }
     final int? next = startOf(verifiedWord + 1);
-    if (here == null && next == null) return;
-    if (here == null || next != null && next < here) verifiedWord++;
+    if (next != null && next < here!) verifiedWord++;
     if (verifiedWord == targetWordCursor) return;
     // Back to that place or after it, never into the words read since the jump.
     if (jump != null &&

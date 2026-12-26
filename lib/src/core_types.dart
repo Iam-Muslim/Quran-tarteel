@@ -139,7 +139,7 @@ abstract final class PhoneticSymbols {
   }
 }
 
-/// Frame-averaged neural metrics for one recognized token from TajweedFormer V4
+/// Frame-averaged neural metrics for one recognized token from TajweedFormer
 /// active heads (`log_probs`, `attr_qalqalah`, `conf`).
 class TokenNeuralAcoustics {
   /// Calibrated Qalqalah burst probability when the post-release window is
@@ -149,11 +149,26 @@ class TokenNeuralAcoustics {
   final bool hasQalqalahGap;
   final Map<String, double> altProbs;
 
+  /// Letters the model heard just before this token, but did not write (often the
+  /// first letters after a pause), with their probability.
+  final Map<String, double> faintBefore;
+
+  /// Whole words the model heard just before this token, but did not write: at
+  /// least three weak letters close after each other. Their times (s) count from
+  /// the end of this token, so they are negative.
+  final List<({String token, double start, double end})> whisperedBefore;
+
+  /// Whether this letter comes from [whisperedBefore].
+  final bool isWhispered;
+
   const TokenNeuralAcoustics({
     this.qalqalahScore,
     this.isQalqalahComplete = false,
     this.hasQalqalahGap = false,
     this.altProbs = const {},
+    this.faintBefore = const {},
+    this.whisperedBefore = const [],
+    this.isWhispered = false,
   });
 
   double probOf(String token) => altProbs[token] ?? 0.0;

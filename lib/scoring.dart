@@ -89,6 +89,10 @@ class QuranScorer {
   int _currentSegmentId = 0;
   int _targetEpoch = 0;
   int _confirmedTrimCharOffset = 0;
+
+  /// Whether whispered letters are read. It stays the same during a stream, so
+  /// that the offsets keep their meaning.
+  bool _readsWhispers = false;
   (int surah, int ayah)? _activeAyahKey;
   (int surah, int ayah)? _lastCompletedAyahKey;
   bool _currentAyahHadSkippedWords = false;
@@ -433,6 +437,7 @@ class QuranScorer {
         _currentSegmentId++;
       }
       _confirmedTrimCharOffset = 0;
+      _readsWhispers = _config.policy.maxConsonantEdits > 0;
     }
     _lastStreamEpoch = result.streamEpoch;
 
@@ -459,24 +464,37 @@ class QuranScorer {
       if (PhoneticSymbols.isControlToken(tok)) continue;
 
       final double endTs = result.timestamps[i];
+      final double dur =
+          i < result.durations.length ? max(0.0, result.durations[i]) : 0.0;
       final TokenNeuralAcoustics ac = i < result.neuralAcoustics.length
           ? result.neuralAcoustics[i]
           : const TokenNeuralAcoustics();
-      textBuf.write(tok);
-      // Expand per char so multi-char tokens (aa/ii/uu) stay 1:1 with fullText.
-      for (int c = 0; c < tok.length; c++) {
-        timestamps.add(endTs);
-        acoustics.add(ac);
-        tokenIndices?.add(filteredTokIdx);
+      for (final (letter, start, end, sound) in [
+        if (_readsWhispers)
+          for (final w in ac.whisperedBefore)
+            (
+              w.token,
+              endTs + w.start,
+              endTs + w.end,
+              // No qalqalah was measured, so none is waited for.
+              const TokenNeuralAcoustics(
+                isWhispered: true,
+                hasQalqalahGap: true,
+              ),
+            ),
+        (tok, max(0.0, endTs - dur), endTs, ac),
+      ]) {
+        textBuf.write(letter);
+        // Expand per char so multi-char tokens (aa/ii/uu) stay 1:1 with fullText.
+        for (int c = 0; c < letter.length; c++) {
+          timestamps.add(end);
+          acoustics.add(sound);
+          tokenIndices?.add(filteredTokIdx);
+        }
+        sendTokenStarts?.add(start);
+        sendTokenEnds?.add(end);
+        filteredTokIdx++;
       }
-
-      if (needTimingArrays) {
-        final double dur =
-            i < result.durations.length ? max(0.0, result.durations[i]) : 0.0;
-        sendTokenStarts!.add(max(0.0, endTs - dur));
-        sendTokenEnds!.add(endTs);
-      }
-      filteredTokIdx++;
     }
     if (timestamps.isEmpty) {
       if (hasStateSignal) _sendEmptyStateUpdate(result, isNewSegment);

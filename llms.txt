@@ -1,34 +1,29 @@
 # quran_tarteel
 
-> Offline on-device Tarteel-style Quran recitation tracking, deterministic Tajweed grading (Madd, Ghunnah, Shaddah, Qalqalah, Tashkeel, letter swaps), Hifz mistake/skip detection, active-track auto-reanchor, and 6,236-ayah voice search for Flutter & Dart powered by `quranlab_tajweedformer` (TajweedFormer V4, `^4.2.2`).
+> Flutter package that follows a Quran recitation word by word, on the device and offline: right, wrong and skipped words, Tajweed mistakes (Madd, Ghunnah, Shaddah, Qalqalah, vowels, letters), and finding any of the 6,236 ayahs by voice. Built on the `quranlab_tajweedformer` SDK (`^4.2.2`).
 
-Package version: `2.0.0` | Dart `^3.11.0` | Flutter `>=3.44.0` | Platforms: Android, iOS, Windows, macOS, Linux, Web.
+Version `2.1.0`. Dart `^3.11.0`, Flutter `>=3.44.0`. Android, iOS, Windows, Linux, web. On macOS only `scoring.dart`, with another recogniser.
 
-Key choices:
-- `MatchingStrictness.strict`: Zero-tolerance Hifz / exact word-by-word checking (`maxConsonantEdits: 0`, `maxVowelEdits: 0`, `maxTotalCost: 0.0`, rejects `trailingVowel`; allows single non-doubled trailing short-vowel waqf only when `!speech || isFinal` with `refCons >= 2`).
-- `MatchingStrictness.general` (default): Bounded tolerance for everyday fluent recitation & Tajweed grading (`TajweedEngine` emits specific `ReciterError` diagnostics instead of blunt skips).
+To know before writing code:
+- Import `package:quran_tarteel/quran_tarteel.dart`. It exports the SDK too; do not pin the SDK separately.
+- The package has sounds, not Arabic text and not page numbers. The app brings both.
+- All results come from `scorer.onEvent`. Map a word with `scorer.keyOf(event.wordIndex, trackId: event.trackId)`; numbers start from 1.
+- `MatchingStrictness.general` (default) is for everyday reading, `strict` for Hifz. `policy: MatchingPolicy(maxLookbackWords: 0)` turns lookback off in either.
 
-Entry points:
-- `package:quran_tarteel/quran_tarteel.dart`: Full integration (re-exports `quranlab_tajweedformer`, `scoring.dart`, `TajweedTakeDecoder`, `TajweedSessionBinder`).
-- `package:quran_tarteel/scoring.dart`: Pure scoring layer (`QuranRepository`, `QuranScorer`, `VoiceSearchController`, `TrackerConfig`, `TajweedConfig`, `SkipReason`, event and Tajweed types).
+## Guides
 
-## Core Documentation
+- [README.md](README.md): a complete engine class to copy, colouring the words, voice search, platform setup.
+- [doc/API_GUIDE.md](doc/API_GUIDE.md): every class, method, event, setting and error; Windows and Linux microphone; own recording; own recogniser.
+- [doc/SKIPPED_AND_MISMATCH_HANDLING.md](doc/SKIPPED_AND_MISMATCH_HANDLING.md): red words, `skipReason`, `cleanAsr`, and what to show.
+- [doc/TAJWEED_RULES_AND_GRADING.md](doc/TAJWEED_RULES_AND_GRADING.md): showing a `ReciterError`, the rules, accepted lengths by speed, choosing the checks.
+- [doc/VOICE_SEARCH_AND_REANCHOR.md](doc/VOICE_SEARCH_AND_REANCHOR.md): voice search options, following a reader who jumps, going back.
+- [doc/HANDS_FREE_PAGE_REANCHOR.md](doc/HANDS_FREE_PAGE_REANCHOR.md): a complete class to start on the open page without choosing an ayah.
+- [doc/AI_INTEGRATION_GUIDE.md](doc/AI_INTEGRATION_GUIDE.md): what a finished app needs, and a checklist before release.
 
-- [README.md](README.md): Overview, quick start with `TajweedSessionBinder`, matching presets, voice search snippet, platform setup, and license.
-- [doc/README.md](doc/README.md): Documentation index, audio-to-event data flow diagram, and `lib/` module map.
-- [doc/API_GUIDE.md](doc/API_GUIDE.md): Integration modes (`model.listen()`, existing SDK apps, raw PCM `model.session()` + `pumpPcm16`, decoupled `scoring.dart`), `QuranScorer` controls, exact `MatchingPolicy` defaults, `QuranTarteelErrorCode`, and SDK download/fallback error handling.
-- [doc/TAJWEED_RULES_AND_GRADING.md](doc/TAJWEED_RULES_AND_GRADING.md): Rule taxonomy (`1..11` from bundled `assets/words_phonemes.json`), `RecitationSpeed` acoustic duration tables, Qalqalah burst scoring (`attr_qalqalah` + `revision: 2`), `TajweedConfig` toggles, and `ReciterError` priorities.
-- [doc/SKIPPED_AND_MISMATCH_HANDLING.md](doc/SKIPPED_AND_MISMATCH_HANDLING.md): Red-word `SkipReason` (`skipped` vs `mismatch`), raw tj3 `cleanAsr` mapping patterns for consumer apps, multi-word skip contract, and choosing `MatchingStrictness.strict` vs `general`.
+## Optional
 
-## AI Agent & App Builder Docs
-
-- [AGENTS.md](AGENTS.md): Concise repository commands, architecture rules, verified invariants, and boundaries for coding agents.
-- [skills/quran-tarteel-integration/SKILL.md](skills/quran-tarteel-integration/SKILL.md): Dart Agent Skill (`dart run skills@ get`) with verified copy-paste integration code and anti-patterns for AI coding assistants building apps with `quran_tarteel`.
-- [doc/AI_INTEGRATION_GUIDE.md](doc/AI_INTEGRATION_GUIDE.md): Production DO/DON'T runtime invariants (continuous buffer discipline, unanchored-only page search, stale-epoch gating, native lifecycle lock, `reportRecited`, cue muting, DSP switching) and suggested host-app layout.
-
-## Optional / Advanced
-
-- [doc/VOICE_SEARCH_AND_REANCHOR.md](doc/VOICE_SEARCH_AND_REANCHOR.md): `VoiceSearchController` (Myers 64-bit fuzzy search + DP fallback on JS), `ignorePrefixes`, `ayahFilter`, `minLength`, local lookback, and `AutoReanchorFinder` active-track stall recovery.
-- [doc/HANDS_FREE_PAGE_REANCHOR.md](doc/HANDS_FREE_PAGE_REANCHOR.md): Mushaf page-scoped hands-free start blueprint (`ayahFilter` + `minLength` + prefix-trimmed multi-epoch handoff into `QuranScorer`).
-- [example/lib/main.dart](example/lib/main.dart): Minimal runnable Flutter example app.
-- [doc/web/sw.js](doc/web/sw.js): COOP/COEP + cross-origin passthrough Service Worker template for Flutter Web.
+- [skills/quran-tarteel-integration/SKILL.md](skills/quran-tarteel-integration/SKILL.md): all of the above in short, for AI assistants (`dart run skills@ get`).
+- [example/lib/main.dart](example/lib/main.dart): a small complete app.
+- [doc/web/sw.js](doc/web/sw.js): service worker for sites that need COOP/COEP headers.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version.
+- [AGENTS.md](AGENTS.md): for work on the package itself.

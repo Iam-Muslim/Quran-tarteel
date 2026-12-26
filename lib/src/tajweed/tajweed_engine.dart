@@ -280,7 +280,12 @@ class TajweedEngine {
       final spanAlignments = trace
           .where((a) => a.refIdx >= span.refStart && a.refIdx < span.refEnd)
           .toList();
-      if (spanAlignments.isEmpty) continue;
+      // A letter that was heard but not written is there, and cannot be graded.
+      if (spanAlignments.isEmpty ||
+          !span.isTajweedSite &&
+              spanAlignments.any((a) => a.opType == AlignmentOp.faint)) {
+        continue;
+      }
 
       final asr = _aggregateSpanAsr(
         spanAlignments: spanAlignments,

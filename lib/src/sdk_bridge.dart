@@ -15,12 +15,33 @@ typedef TajweedSessionErrorCallback = void Function(
   StackTrace stackTrace,
 );
 
+/// A letter the model heard in the frames [first] to [last]. [isSure]: the model
+/// did not waver between letters.
+typedef _HeardLetter = ({int id, int first, int last, double prob, bool isSure});
+
 /// Stateless/per-take extractor that converts [TajweedChunk] and [TajweedHeads]
 /// outputs from `quranlab_tajweedformer` into [TranscriptionResult]s without owning
 /// client/model lifecycles or swallowing SDK errors.
 class TajweedTakeDecoder {
   static const int defaultTopK = 8;
   static const double defaultMinKeepProb = 0.005;
+
+  /// The least probability of a letter in [TokenNeuralAcoustics.faintBefore].
+  static const double minFaintProb = 0.20;
+
+  /// How long before a token its faint letters may be, so that stray sounds of a
+  /// long pause are not taken for letters.
+  static const int maxFaintMs = 800;
+
+  /// [TokenNeuralAcoustics.whisperedBefore]: the least probability of a letter,
+  /// how many there must be, and how close after each other.
+  static const double minWhisperProb = 0.03;
+  static const int minWhisperRun = 3;
+  static const int maxWhisperGapMs = 400;
+
+  /// The least share a letter that was not written must have among all letters.
+  /// In a weak voice the model knows which letter it hears; in noise it wavers.
+  static const double minLetterShare = 0.70;
 
   /// Active heads: `log_probs` (word matching & token decoding),
   /// `attr_qalqalah` (Tajweed Qalqalah), and `conf` (per-token confidence).
@@ -42,8 +63,16 @@ class TajweedTakeDecoder {
 
   final List<double> _qalqalahFrameProbs = [];
   final List<bool> _qalqalahFrameCovered = [];
-  final List<({String name, int firstMs, int lastMs, Map<String, double> probs})>
-      _altProbs = [];
+  final List<
+      ({
+        String name,
+        int firstMs,
+        int lastMs,
+        Map<String, double> probs,
+      })> _altProbs = [];
+
+  /// The likeliest letters in order, written or not, with their frames.
+  final List<_HeardLetter> _heard = [];
   int? _qalqalahFrameMs;
   int _lastChunkFirstFrame = -1;
 
@@ -94,6 +123,7 @@ class TajweedTakeDecoder {
     _qalqalahFrameProbs.clear();
     _qalqalahFrameCovered.clear();
     _altProbs.clear();
+    _heard.clear();
     _qalqalahFrameMs = null;
     _lastChunkFirstFrame = -1;
   }
@@ -225,6 +255,50 @@ class TajweedTakeDecoder {
     final List<double> tokenDurations = [];
     final List<TokenNeuralAcoustics> tokenAcoustics = [];
 
+    // A letter that goes on into the new frames is read again from its start.
+    int start = firstFrame;
+    while (_heard.isNotEmpty && _heard.last.last >= firstFrame) {
+      start = min(start, _heard.removeLast().first);
+    }
+    for (int f = start; f < decoded.frames.length; f++) {
+      final frame = decoded.frames[f];
+      int id = -1;
+      double prob = 0.0;
+      double letters = 1.0;
+      for (int k = 0; k < frame.topK.length; k++) {
+        final double p = exp(frame.topKLogProbs[k]);
+        if (frame.topK[k] == vocab.blank ||
+            frame.topK[k] == vocab.wordBar ||
+            PhoneticSymbols.isControlToken(vocab.name(frame.topK[k]))) {
+          letters -= p;
+        } else if (p > prob) {
+          id = frame.topK[k];
+          prob = p;
+        }
+      }
+      if (prob < minWhisperProb) continue;
+      _HeardLetter letter = (
+        id: id,
+        first: f,
+        last: f,
+        prob: prob,
+        isSure: prob >= minLetterShare * letters,
+      );
+      if (_heard.isNotEmpty && _heard.last.id == id && f - _heard.last.last <= 3) {
+        final before = _heard.removeLast();
+        letter = (
+          id: id,
+          first: before.first,
+          last: f,
+          prob: max(before.prob, prob),
+          isSure: before.prob > prob ? before.isSure : letter.isSure,
+        );
+      }
+      _heard.add(letter);
+    }
+    int next = 0; // in _heard
+    int lastFrame = -1; // of the token before
+
     for (int i = 0; i < count; i++) {
       final token = decoded.tokens[i];
       if (token.id == vocab.wordBar ||
@@ -246,6 +320,27 @@ class TajweedTakeDecoder {
                   baseFrameMs: baseFrameMs,
                 )
               : null;
+
+      // The letters between the token before and this one.
+      final unwritten = <_HeardLetter>[];
+      final whispered = <_HeardLetter>[];
+      int run = 0;
+      for (; next < _heard.length; next++) {
+        final letter = _heard[next];
+        if (letter.last * baseFrameMs >= token.firstMs) break;
+        if (letter.first <= lastFrame) continue;
+        final bool isClose = unwritten.isNotEmpty &&
+            (letter.first - unwritten.last.last) * baseFrameMs <=
+                maxWhisperGapMs;
+        run = !letter.isSure ? 0 : isClose ? run + 1 : 1;
+        unwritten.add(letter);
+        if (run == minWhisperRun) {
+          whispered.addAll(unwritten.skip(unwritten.length - run));
+        } else if (run > minWhisperRun) {
+          whispered.add(letter);
+        }
+      }
+      lastFrame = token.lastMs ~/ baseFrameMs;
 
       Map<String, double> altProbs = const {};
       final cached = i < _altProbs.length ? _altProbs[i] : null;
@@ -294,6 +389,22 @@ class TajweedTakeDecoder {
               (qal?.hasGap ?? true) ||
               (!hasQalFrames && !(qal?.isComplete ?? false)),
           altProbs: altProbs,
+          faintBefore: {
+            if (whispered.isEmpty)
+              for (final letter in unwritten)
+                if (letter.prob >= minFaintProb &&
+                    letter.id != token.id &&
+                    letter.last * baseFrameMs >= token.firstMs - maxFaintMs)
+                  vocab.name(letter.id): letter.prob,
+          },
+          whisperedBefore: [
+            for (final letter in whispered)
+              (
+                token: vocab.name(letter.id),
+                start: letter.first * baseFrameMs / 1000.0 - timestamps.last,
+                end: (letter.last + 1) * baseFrameMs / 1000.0 - timestamps.last,
+              ),
+          ],
         ),
       );
     }
@@ -386,7 +497,7 @@ class TajweedTakeDecoder {
         'Invalid frameMs ($frameMs)',
       );
     }
-    if (frames.isEmpty) return const {};
+    if (frames.isEmpty) return {};
     final Map<String, double> result = <String, double>{};
     final int fStart = max(0, token.firstMs ~/ frameMs);
     final int fEnd =

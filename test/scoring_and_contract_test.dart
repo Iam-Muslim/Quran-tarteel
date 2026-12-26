@@ -159,6 +159,72 @@ void main() {
       expect(finals.last.lastWordIndex, 2);
     });
 
+    test('a whispered word is read in general mode only', () async {
+      final repo = QuranRepository()..loadJsonString(_sampleJson);
+      // `حaمd` was heard but not written, before the first letter of `لiلaه`.
+      const tokens = ['ب', 'i', 'س', 'm', 'ل', 'a', 'ه', 'ل', 'i', 'ل', 'a', 'ه'];
+      const whispered = ['ح', 'a', 'م', 'd'];
+      Future<Map<int, WordEvaluationVerdict>> read(
+        MatchingStrictness mode, {
+        MatchingStrictness? then,
+      }) async {
+        final scorer = QuranScorer(
+          repository: repo,
+          isTajweed: false,
+          config: TrackerConfig(matchingStrictness: mode),
+        );
+        final verdicts = <int, WordEvaluationVerdict>{};
+        final sub = scorer.onEvent.listen((e) {
+          if (e is WordVerdictEvent) verdicts[e.wordIndex] = e.verdict;
+        });
+        await scorer.initialize();
+        scorer.setTargetSurah(1);
+        for (final n in [8, tokens.length]) {
+          scorer.feedTranscript(
+            TranscriptionResult(
+              text: tokens.take(n).join(),
+              isFinal: n == tokens.length,
+              tokens: tokens.sublist(0, n),
+              timestamps: [for (int i = 0; i < n; i++) i < 7 ? i * 0.1 : i * 0.1 + 1],
+              neuralAcoustics: [
+                for (int i = 0; i < n; i++)
+                  TokenNeuralAcoustics(
+                    whisperedBefore: [
+                      if (i == 7)
+                        for (int k = 0; k < whispered.length; k++)
+                          (
+                            token: whispered[k],
+                            start: -0.9 + k * 0.1,
+                            end: -0.8 + k * 0.1,
+                          ),
+                    ],
+                  ),
+              ],
+              speech: n < tokens.length,
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          if (then != null) {
+            scorer.updateConfig(TrackerConfig(matchingStrictness: then));
+          }
+        }
+        await sub.cancel();
+        scorer.dispose();
+        return verdicts;
+      }
+
+      const general = MatchingStrictness.general;
+      const strict = MatchingStrictness.strict;
+      const correct = WordEvaluationVerdict.correct;
+      expect(await read(general), {0: correct, 1: correct, 2: correct, 3: correct});
+      final exact = await read(strict);
+      expect(exact, {0: correct, 1: correct});
+      // A change of mode during a take keeps the place in the stream, and a take
+      // that began in strict stays without whispered words.
+      expect((await read(general, then: strict))[3], correct);
+      expect(await read(strict, then: general), exact);
+    });
+
     test('QuranScorer emits AyahCompletedEvent, TrackCompletedEvent, and guards stale trackId', () async {
       final repo = QuranRepository()..loadJsonString(_sampleJson);
       final scorer = QuranScorer(repository: repo, isTajweed: false);

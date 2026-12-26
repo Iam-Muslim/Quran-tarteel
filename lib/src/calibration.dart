@@ -1,5 +1,5 @@
 // lib/src/calibration.dart
-// Pure-Dart parser and typed model for Quran Lab `calibration.json` (v4.2+ schema).
+// Pure-Dart parser and typed model for Quran Lab `calibration.json`.
 
 import 'dart:convert';
 

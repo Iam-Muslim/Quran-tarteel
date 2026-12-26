@@ -44,6 +44,10 @@ class QuranDictationMatcher {
   // Minimum model 2nd-choice probability to rescue 1 confused consonant in
   // non-strict matching (observed genuine confusions in real logs: 0.21–0.49).
   static const double _consRescueProb = 0.20;
+  // From here the model is sure of the letter it wrote.
+  static const double _sureProb = 0.90;
+  // A letter that was heard but not written, the closest thing to a match.
+  static const double _faintCost = 0.5;
 
   // Backtrack op codes: 0=match/substitute, 1=delete ref, 2=insert asr.
   static const int _btSub = 0;
@@ -56,6 +60,7 @@ class QuranDictationMatcher {
   final List<double> _revTs = [];
 
   String? lastRejectReason;
+  bool _isTajweed = false;
 
   void _addStep(AlignmentOp op, int refIdx, int predIdx) {
     _revSteps
@@ -76,9 +81,11 @@ class QuranDictationMatcher {
     bool strictSkip = false,
     bool isFinal = false,
     bool speech = false,
+    bool inGap = false,
     List<TokenNeuralAcoustics>? asrAcoustics,
   }) {
     lastRejectReason = null;
+    _isTajweed = isTajweed;
 
     final int m = asrText.length - asrOffset;
     final int n = min(refEnd, fullPhonemes.length) - refStart;
@@ -114,6 +121,7 @@ class QuranDictationMatcher {
       n: n,
       stride: stride,
       policy: policy,
+      strictSkip: strictSkip,
     );
 
     final List<({int endI, double cost})> candidates = [];
@@ -170,6 +178,7 @@ class QuranDictationMatcher {
           strictSkip: strictSkip,
           isFinal: isFinal,
           speech: speech,
+          inGap: inGap,
           keepTrace: isTajweed,
         );
 
@@ -248,6 +257,43 @@ class QuranDictationMatcher {
               .probOf(_refTokenAt(fullPhonemes, gRef, wordRefStart, wordRefEnd))
               .clamp(0.0, 1.0);
 
+  static TokenNeuralAcoustics? _acousticsAt(
+    List<TokenNeuralAcoustics>? acoustics,
+    int index,
+  ) =>
+      acoustics != null && index < acoustics.length ? acoustics[index] : null;
+
+  /// Letters heard before the one at [index], but not written. Exact matching
+  /// does not use them, and there are none between the halves of a long vowel.
+  static Map<String, double> _faintAt(
+    List<TokenNeuralAcoustics>? acoustics,
+    int index,
+    MatchingPolicy policy,
+    bool strictSkip,
+  ) {
+    final next = _acousticsAt(acoustics, index);
+    return next == null ||
+            strictSkip ||
+            policy.maxConsonantEdits == 0 ||
+            index > 0 && identical(next, acoustics![index - 1])
+        ? const {}
+        : next.faintBefore;
+  }
+
+  /// Whether the letter at [gRef] is in [faint]. With Tajweed a long vowel is
+  /// left out: its hold would hide a Madd read too short.
+  bool _isFaint(
+    String fullPhonemes,
+    int gRef,
+    int wordRefStart,
+    int wordRefEnd,
+    Map<String, double> faint,
+  ) {
+    if (faint.isEmpty) return false;
+    final token = _refTokenAt(fullPhonemes, gRef, wordRefStart, wordRefEnd);
+    return (token.length == 1 || !_isTajweed) && faint.containsKey(token);
+  }
+
   static double _subCost(
     int asrCode,
     int refCode,
@@ -276,12 +322,17 @@ class QuranDictationMatcher {
     return baseCost * (1.0 - prob);
   }
 
-  static double _delCost(
+  double _delCost(
     String fullPhonemes,
     int gRef,
     int wordRefStart,
+    int wordRefEnd,
     MatchingPolicy policy,
+    Map<String, double> faint,
   ) {
+    if (_isFaint(fullPhonemes, gRef, wordRefStart, wordRefEnd, faint)) {
+      return _faintCost;
+    }
     final int refCode = fullPhonemes.codeUnitAt(gRef);
     if (PhoneticSymbols.isVowelChar(refCode)) {
       if (policy.maxVowelEdits == 0) return _impossibleCost;
@@ -324,14 +375,22 @@ class QuranDictationMatcher {
     required int n,
     required int stride,
     required MatchingPolicy policy,
+    required bool strictSkip,
   }) {
     final dp = _dp;
     final bt = _bt;
     dp[0] = 0.0;
     bt[0] = _btSub;
     for (int j = 1; j <= n; j++) {
-      dp[j] =
-          dp[j - 1] + _delCost(fullPhonemes, refStart + j - 1, refStart, policy);
+      dp[j] = dp[j - 1] +
+          _delCost(
+            fullPhonemes,
+            refStart + j - 1,
+            refStart,
+            refStart + n,
+            policy,
+            _faintAt(asrAcoustics, asrOffset, policy, strictSkip),
+          );
       bt[j] = _btDel;
     }
     for (int i = 1; i <= m; i++) {
@@ -343,10 +402,8 @@ class QuranDictationMatcher {
     for (int i = 1; i <= stopAtRow; i++) {
       final int absIdx = asrOffset + i - 1;
       final int aCode = asrText.codeUnitAt(absIdx);
-      final TokenNeuralAcoustics? acoustics =
-          (asrAcoustics != null && absIdx < asrAcoustics.length)
-              ? asrAcoustics[absIdx]
-              : null;
+      final acoustics = _acousticsAt(asrAcoustics, absIdx);
+      final faint = _faintAt(asrAcoustics, absIdx + 1, policy, strictSkip);
       final int row = i * stride;
       final int prev = (i - 1) * stride;
 
@@ -365,7 +422,8 @@ class QuranDictationMatcher {
               policy,
               acoustics,
             );
-        final double del = dp[row + j - 1] + _delCost(fullPhonemes, gRef, refStart, policy);
+        final double del = dp[row + j - 1] +
+            _delCost(fullPhonemes, gRef, refStart, refStart + n, policy, faint);
         final double ins =
             dp[prev + j] + _insCost(asrText, absIdx, asrOffset, policy);
 
@@ -405,6 +463,7 @@ class QuranDictationMatcher {
     required bool strictSkip,
     required bool isFinal,
     bool speech = false,
+    required bool inGap,
     required bool keepTrace,
   }) {
     int ci = endI;
@@ -415,11 +474,16 @@ class QuranDictationMatcher {
     int consEdits = 0;
     int consDeleted = 0;
     int rescuedCons = 0;
+    int faintCons = 0;
+    int faintSteps = 0;
     int vowelEdits = 0;
     bool hasInvalidSub = false;
     bool seenMatchedCons = false;
     bool hasDeletedTrailing = false;
     bool insideMadd = false;
+    bool whispered = false;
+    bool isSure(int i) =>
+        (_acousticsAt(asrAcoustics, i)?.probOf(asrText[i]) ?? 0) >= _sureProb;
 
     while (cj > 0) {
       final int gRef = refStart + cj - 1;
@@ -432,10 +496,8 @@ class QuranDictationMatcher {
         final int relIdx = ci - 1;
         final int absIdx = asrOffset + relIdx;
         final int asrCode = asrText.codeUnitAt(absIdx);
-        final TokenNeuralAcoustics? acoustics =
-            (asrAcoustics != null && absIdx < asrAcoustics.length)
-                ? asrAcoustics[absIdx]
-                : null;
+        final acoustics = _acousticsAt(asrAcoustics, absIdx);
+        whispered |= acoustics?.isWhispered ?? false;
         final double sc = _subCost(
           asrCode,
           refCode,
@@ -450,6 +512,7 @@ class QuranDictationMatcher {
           hasInvalidSub = true;
         } else if (!isVowel && asrCode != refCode) {
           consEdits++;
+          hasInvalidSub |= inGap && isSure(absIdx);
           if (!strictSkip &&
               rescuedCons == 0 &&
               _refTokenProb(
@@ -486,13 +549,23 @@ class QuranDictationMatcher {
                   fullPhonemes.codeUnitAt(gRef - 1) ==
                       fullPhonemes.codeUnitAt(gRef - 2);
         }
+        final bool faint = _isFaint(
+          fullPhonemes,
+          gRef,
+          refStart,
+          refStart + n,
+          _faintAt(asrAcoustics, asrOffset + ci, policy, strictSkip),
+        );
+        if (faint) faintSteps++;
         if (!isVowel) {
           consEdits++;
-          consDeleted++;
-        } else {
+          faint ? faintCons++ : consDeleted++;
+          // In a gap, letters may be lost only at the edges of the word.
+          hasInvalidSub |= inGap && !faint && seenMatchedCons && cj > 1;
+        } else if (!faint) {
           vowelEdits++;
         }
-        _addStep(AlignmentOp.delete, gRef, -1);
+        _addStep(faint ? AlignmentOp.faint : AlignmentOp.delete, gRef, -1);
         cj--;
       } else {
         final int relIdx = ci - 1;
@@ -501,6 +574,7 @@ class QuranDictationMatcher {
           vowelEdits++;
         } else {
           consEdits++;
+          hasInvalidSub |= isSure(asrOffset + relIdx);
         }
         _addStep(AlignmentOp.insert, gRef, relIdx);
         ci--;
@@ -520,14 +594,17 @@ class QuranDictationMatcher {
         );
 
     if (hasInvalidSub) return reject('invalidSub');
+    final bool isExact =
+        policy.maxConsonantEdits == 0 && policy.maxVowelEdits == 0;
+    // Weak letters are no proof of a word unless every letter fits.
+    final bool fits = cost <= faintSteps * _faintCost + 1e-9;
+    if (whispered && (!fits || isExact)) return reject('whispered');
     if (policy.maxTotalCost > 0 && cost > policy.maxTotalCost + 1e-9) {
       return reject(
         'cost(${cost.toStringAsFixed(2)}>${policy.maxTotalCost.toStringAsFixed(2)})',
       );
     }
-    final bool isExact =
-        policy.maxConsonantEdits == 0 && policy.maxVowelEdits == 0;
-    if (isExact &&
+    if ((isExact || whispered) &&
         asrOffset + endI < asrText.length &&
         PhoneticSymbols.isVowelChar(asrText.codeUnitAt(asrOffset + endI))) {
       return reject('trailingVowel');
@@ -537,7 +614,8 @@ class QuranDictationMatcher {
     }
 
     if (refCons > 0) {
-      if (consDeleted >= refCons) {
+      // At least one consonant is written, and as many as were only faint.
+      if (refCons - consDeleted - faintCons < max(1, faintCons)) {
         return reject('allConsonantsDeleted');
       }
       final bool consumedAllAsr = !PhoneticSymbols.hasConsonant(
@@ -567,21 +645,22 @@ class QuranDictationMatcher {
       // Skip-anchor confirmation requires a clean consonant skeleton.
       // For normal matching, cap hard consonant edits (sub + del + ins, minus
       // up to 1 altProb-rescued substitution): 0 for 1–3, 1 for 4–7, 2 for 8+.
+      // Letters heard but not written are excused when nothing else is wrong.
       if (strictSkip) {
         if (consEdits > 0) {
           return reject('consEdits($consEdits>0)');
         }
       } else {
-        // Far ahead, a word of one or two consonants is found by chance: there
-        // it has to be exact.
+        // Far ahead, a word of one or two consonants is found by chance: there,
+        // and after any skipped letter in a gap, it has to be exact.
         if (refCons <= 2 &&
-            skippedConsCount > 3 &&
+            skippedConsCount > (inGap ? 0 : 3) &&
             consEdits + vowelEdits > 0) {
           return reject('shortWordFarAhead');
         }
         final int maxConsEdits = min(policy.maxConsonantEdits, refCons ~/ 4);
         final int hardConsEdits = consEdits - rescuedCons;
-        if (hardConsEdits > maxConsEdits) {
+        if (!fits && hardConsEdits > maxConsEdits) {
           return reject('consEdits($hardConsEdits>$maxConsEdits)');
         }
       }
@@ -649,6 +728,7 @@ class VariantWordMatcher {
     bool strictSkip = false,
     bool isFinal = false,
     bool speech = false,
+    bool inGap = false,
   }) {
     final List<ComposedWord> alts =
         (wordForms != null && wordIndex < wordForms.length)
@@ -669,6 +749,7 @@ class VariantWordMatcher {
           strictSkip: strictSkip,
           isFinal: isFinal,
           speech: speech,
+          inGap: inGap,
         );
 
     final WordMatchResult? primary = match(fullPhonemes, refStart, refEnd);

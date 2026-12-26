@@ -21,6 +21,44 @@ void main() {
     'شaكaرa', // 11
   ];
 
+  group('Found by chance', () {
+    test('two short words do not take a reader back who reads on', () {
+      SequencerHarness read() {
+        final h = SequencerHarness.fromWords([
+          'مaa', 'لaa', 'كaتaبa', 'سaمiعa', 'قaرaءa', 'ذaهaبa', 'نaظaرa', //
+        ]);
+        h.feed('كaتaبaسaمiعaقaرaءa');
+        expect(h.latestVerdicts[0], WordEvaluationVerdict.skipped);
+        // Both are heard inside a misread word, then the reader goes on.
+        h.feed('مaaلaaذaهaبaنaظaرa');
+        expect(h.latestVerdicts[0], WordEvaluationVerdict.skipped);
+        expect(h.latestVerdicts[5], WordEvaluationVerdict.correct);
+        return h;
+      }
+
+      // The reader really comes back: reads on from there, or only repeats the
+      // two words and stops.
+      final on = read()..feed('مaaلaaكaتaبaسaمiعa');
+      expect(on.latestVerdicts[0], WordEvaluationVerdict.correct);
+      final stop = read()..feed('مaaلaa');
+      expect(stop.latestVerdicts[0], WordEvaluationVerdict.skipped);
+      stop.feed('مaaلaa', isNewSegment: false, speech: false);
+      expect(stop.latestVerdicts[0], WordEvaluationVerdict.correct);
+      expect(stop.latestVerdicts[1], WordEvaluationVerdict.correct);
+    });
+
+    test('a short word inside another word waits for the next word', () {
+      final h = SequencerHarness.fromWords(
+        ['يuسaبiحu', 'مaa', 'فii', 'لءaرضi', 'لمaلiكi'],
+      );
+      // `مaa` is also inside `سaمaaوaaتi`, which was read by mistake.
+      h.feed('يuسaبiحuسaمaaوaa');
+      expect(h.latestVerdicts[1], isNull);
+      h.feed('يuسaبiحuسaمaaفiiلءaرضi', isNewSegment: false);
+      expect(h.latestVerdicts[1], WordEvaluationVerdict.correct);
+    });
+  });
+
   group('Strict pair requirement (no single-word jumps)', () {
     test('single stray mid-ayah word + unrelated word does not skip', () {
       final h = SequencerHarness.fromWords(words);
@@ -112,6 +150,33 @@ void main() {
       expect(h.latestVerdicts[3], WordEvaluationVerdict.correct);
       expect(h.latestVerdicts[4], WordEvaluationVerdict.correct);
       expect(h.seq.targetWordCursor, 5);
+    });
+
+    test('a reader who repeats, then misreads the next word, is not lost', () {
+      for (final (strictness, reanchor) in [
+        for (final s in MatchingStrictness.values) ...[(s, false), (s, true)],
+      ]) {
+        final h = SequencerHarness.fromWords(
+          words,
+          config: TrackerConfig(
+            matchingStrictness: strictness,
+            enableAutoReanchor: reanchor,
+            reanchorStallThreshold: 30,
+          ),
+        );
+        final read = words.sublist(0, 6).join();
+        h.feed(read);
+        h.feed(read, isNewSegment: false, speech: false);
+        final again = '$read${words.sublist(2, 6).join()}سaفaرa';
+        h.feed('$again${words.sublist(7, 10).join()}', isNewSegment: false);
+        expect(
+          h.latestVerdicts[6],
+          WordEvaluationVerdict.skipped,
+          reason: '$strictness, autoreanchor $reanchor',
+        );
+        expect(h.latestVerdicts[7], WordEvaluationVerdict.correct);
+        expect(h.latestVerdicts[9], WordEvaluationVerdict.correct);
+      }
     });
 
     test('does not locally skip beyond maxLookaheadWords (3)', () {

@@ -324,6 +324,68 @@ void main() {
       expect(h.seq.targetWordCursor, a12);
     });
 
+    test('does not undo a jump when lookback is off and cursor stops at landing', () {
+      const words = <String>[
+        'كaتaبaقa', // 0
+        'سaمiعaبa', // 1
+        'قaرaءaتa', // 2
+        'ذaهaبaنa', // 3
+        'نaظaرaحa', // 4
+        'خaرaجaمa', // 5
+        'دaخaلaوa', // 6
+        'جaلaسaفa', // 7
+        'فaهiمaلa', // 8
+        'رaجaعaضa', // 9
+        'حaفiظaطaa', // 10 (ends with maddMonfasel)
+        'شaكaرaصa', // 11
+        'عaلiمaسa', // 12
+        'بaلaغaدa', // 13
+        'وaجaدaهa', // 14
+        'نaصaرaيa', // 15
+      ];
+      final fullLen = words.join().length;
+      final word10Start = words.take(10).join().length;
+      final charRuleClasses = List<int>.filled(fullLen, 0);
+      charRuleClasses[word10Start + words[10].length - 2] = 1;
+      charRuleClasses[word10Start + words[10].length - 1] = 1;
+      final wordRules = [
+        for (int i = 0; i < words.length; i++)
+          i == 10
+              ? const [WordTajweedRule(ruleId: 2, goldenLen: 4)]
+              : const <WordTajweedRule>[],
+      ];
+
+      for (final policy in const [
+        MatchingPolicy(maxLookbackWords: 0),
+        MatchingPolicy(lookbackTargetVerdicts: {}),
+      ]) {
+        final h = SequencerHarness.fromWords(
+          words,
+          isTajweed: true,
+          wordRules: wordRules,
+          charRuleClasses: charRuleClasses,
+          config: TrackerConfig.general(
+            enableAutoReanchor: true,
+            reanchorStallThreshold: 8,
+            policy: policy,
+            reanchor: const ReanchorPolicy(allowBackward: false),
+            tajweed: const TajweedConfig(checkQalqalah: false),
+          ),
+        );
+
+        // Jump 0 -> 10, leaving cursor at 10 while the maddMonfasel is held.
+        h.feed(words[10]);
+        expect(h.reanchors, hasLength(1));
+        expect(h.reanchors.first.newWordIndex, 10);
+        expect(h.seq.targetWordCursor, 10);
+
+        // Stall at 10 reading from word 0: must not jump backward.
+        h.feed('${words[0]}${words[1]}', isNewSegment: true);
+        expect(h.reanchors, hasLength(1));
+        expect(h.seq.targetWordCursor, 10);
+      }
+    });
+
     const forwardOnly = TrackerConfig(
       enableAutoReanchor: true,
       reanchorStallThreshold: 30,
@@ -459,6 +521,49 @@ void main() {
       for (int w = ayah(4) + 1; w < track.wordCount; w++) {
         expect(h.latestVerdicts[w], WordEvaluationVerdict.correct, reason: 'w$w');
       }
+    });
+
+    test('a jump lands also when its first words are misheard', () {
+      final track = repo.buildSurahTrack(18);
+      final int at = repo.wordOffsetInSurah(18, 9, 2);
+      final h = SequencerHarness.fromTrack(
+        track,
+        config: forwardOnly.copyWith(
+          matchingStrictness: MatchingStrictness.strict,
+        ),
+      );
+      // Two words are read with a letter changed, the rest is right.
+      final heard = h.word(at).replaceAll('ت', 'ط') +
+          h.word(at + 1).replaceAll('ن', 'م') +
+          [for (final w in span(at + 2, at + 14)) h.word(w)].join();
+      for (int n = 1; n <= heard.length; n++) {
+        h.feed(
+          heard.substring(0, n),
+          isNewSegment: n == 1,
+          isFinal: n == heard.length,
+        );
+      }
+      expect(h.reanchors, hasLength(1));
+      expect(h.seq.targetWordCursor, at + 14);
+    });
+
+    test('a jump does not turn the short word it lands on red', () {
+      final track = repo.buildSurahTrack(18);
+      final int at = repo.wordOffsetInSurah(18, 86, 2);
+      final h = SequencerHarness.fromTrack(
+        track,
+        startWord: repo.wordOffsetInSurah(18, 85, 1),
+        config: forwardOnly,
+      );
+      // Heard beside a fan: ayah 85 is half lost and the word after the short
+      // one is misheard.
+      const heard = 'عaسaبaبaaءiذaaبaaغمaغرiبaشaمسiوaجaدaهaa';
+      for (int n = 1; n <= heard.length; n++) {
+        h.feed(heard.substring(0, n), isNewSegment: n == 1);
+      }
+      expect(h.reanchors.single.newWordIndex, at);
+      expect(h.latestVerdicts[at], WordEvaluationVerdict.correct);
+      expect(h.seq.targetWordCursor, greaterThanOrEqualTo(at + 4));
     });
 
     test('stuttering and repeating never lose the reader', () {
